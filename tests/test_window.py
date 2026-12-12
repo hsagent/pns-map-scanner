@@ -114,6 +114,43 @@ class ScannerWindowTests(unittest.TestCase):
         self.assertEqual(store.deleted, [90])
         self.assertEqual(window.table.rowCount(), 1)
 
+    def test_visible_pagination_replaces_two_full_pages_and_refreshes(self):
+        store = FakeStore([sample_player(player_key=index, player_id=str(index),
+                                        player_name=f"Synthetic {index}", city_level=index % 37)
+                           for index in range(1, 1002)])
+        window = self.make_window(store)
+        window.show()
+        self.app.processEvents()
+
+        def displayed_keys():
+            return {window.table.item(row, 0).data(Qt.ItemDataRole.UserRole)
+                    for row in range(window.table.rowCount())}
+
+        self.assertEqual(displayed_keys(), set(range(1, 501)))
+        window.table.sortItems(1, Qt.SortOrder.AscendingOrder)
+        window.next_page()
+        self.app.processEvents()
+        self.assertEqual(displayed_keys(), set(range(501, 1001)))
+        levels = [int(window.table.item(row, 1).text()) for row in range(window.table.rowCount())]
+        self.assertEqual(levels, sorted(levels))
+        self.assertEqual(window.page_label.text(), "2 / 3")
+        window._load_page()
+        self.app.processEvents()
+        self.assertEqual(displayed_keys(), set(range(501, 1001)))
+        window.next_page()
+        self.app.processEvents()
+        self.assertEqual(displayed_keys(), {1001})
+        self.assertFalse(window.next_button.isEnabled())
+        window.previous_page()
+        self.app.processEvents()
+        self.assertEqual(displayed_keys(), set(range(501, 1001)))
+        window.previous_page()
+        self.app.processEvents()
+        self.assertEqual(displayed_keys(), set(range(1, 501)))
+        self.assertFalse(window.previous_button.isEnabled())
+        self.assertTrue(window.table.updatesEnabled())
+        self.assertTrue(window.table.isSortingEnabled())
+
     def test_filters_preserve_unicode_whitespace_and_map_unknown_fields(self):
         store = FakeStore([sample_player(player_key=1, city_level=None, x=None, y=0)])
         window = self.make_window(store)

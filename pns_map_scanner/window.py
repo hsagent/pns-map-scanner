@@ -257,7 +257,7 @@ class ScannerWindow(QMainWindow):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSortingEnabled(True)
         self.table.verticalHeader().setVisible(False)
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.table.setColumnHidden(8, True)
         self.table.setColumnWidth(0, 210)
@@ -475,7 +475,25 @@ class ScannerWindow(QMainWindow):
             self.results_status.setText("Не удалось прочитать базу приложения.")
             return
         self._total = total
+        self.table.setUpdatesEnabled(False)
         self.table.setSortingEnabled(False)
+        try:
+            self._fill_table(rows)
+            # Measure once after the batch; continuous ResizeToContents can
+            # stall Qt while replacing items in a visible full page.
+            self.table.resizeColumnsToContents()
+        finally:
+            self.table.setSortingEnabled(True)
+            self.table.setUpdatesEnabled(True)
+        shown = len(rows)
+        first = self._offset + 1 if shown else 0
+        self.results_status.setText(f"Найдено в базе: {total}. Показаны {first}–{self._offset + shown}.")
+        self.page_label.setText(f"{self._offset // self.PAGE_SIZE + 1} / {max(1, (total + self.PAGE_SIZE - 1) // self.PAGE_SIZE)}")
+        self.previous_button.setEnabled(self._offset > 0)
+        self.next_button.setEnabled(self._offset + shown < total)
+
+    def _fill_table(self, rows) -> None:
+        self.table.clearContents()
         self.table.setRowCount(len(rows))
         for row, player in enumerate(rows):
             coords = f"{player.x}, {player.y}" if player.x is not None and player.y is not None else "—"
@@ -500,13 +518,6 @@ class ScannerWindow(QMainWindow):
                 if column == 7:
                     item.setToolTip("Время последнего наблюдения источником (UTC).")
                 self.table.setItem(row, column, item)
-        self.table.setSortingEnabled(True)
-        shown = len(rows)
-        first = self._offset + 1 if shown else 0
-        self.results_status.setText(f"Найдено в базе: {total}. Показаны {first}–{self._offset + shown}.")
-        self.page_label.setText(f"{self._offset // self.PAGE_SIZE + 1} / {max(1, (total + self.PAGE_SIZE - 1) // self.PAGE_SIZE)}")
-        self.previous_button.setEnabled(self._offset > 0)
-        self.next_button.setEnabled(self._offset + shown < total)
 
     def next_page(self) -> None:
         if self._offset + self.PAGE_SIZE < self._total:
