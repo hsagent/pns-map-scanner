@@ -62,6 +62,20 @@ class CityAnchorDiagnostic:
 
 
 @dataclass(frozen=True, slots=True)
+class CityCorrespondence:
+    """Exact name, outer XY and level within one body; never an import ID.
+
+    The region is compared separately and may be absent or contradictory.
+    A unique correspondence is local to this body, not a verified player.
+    """
+
+    status: str = "unavailable"
+    matching_entries: int = 0
+    region_check: str = "unconfirmed"
+    entity_profile: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class CityVerification:
     status: str
     error: str | None = None
@@ -71,6 +85,7 @@ class CityVerification:
     checks: tuple[str, ...] = ()
     entity_profile: tuple[str, ...] = ()
     anchor_diagnostics: tuple[CityAnchorDiagnostic, ...] = ()
+    correspondence: CityCorrespondence = CityCorrespondence()
 
 
 def _kind(value: object) -> str:
@@ -132,6 +147,36 @@ def _anchor_comparisons(entry: dict, content: dict, reference: CityReference) ->
     return tuple(comparisons)
 
 
+def _entity_profile(content: dict) -> tuple[str, ...]:
+    profile = []
+    for field in ("playerId", "id", "unionId", "shieldEnd", "hasShield", "hadFire", "coords"):
+        if field not in content:
+            kind = "absent"
+        elif field == "playerId" and _integer(content[field], minimum=1, maximum=(1 << 63) - 1):
+            kind = "positive_integer"
+        elif field == "coords" and _footprint(content[field]):
+            kind = "xy_array"
+        else:
+            kind = _kind(content[field])
+        profile.append(f"{field}:{kind}")
+    return tuple(profile)
+
+
+def _correspondence(reference: CityReference, matches: int, selected: dict | None,
+                    truncated: bool) -> CityCorrespondence:
+    if reference.player_name is None:
+        return CityCorrespondence("not_requested")
+    if truncated:
+        return CityCorrespondence("incomplete", matches)
+    if matches != 1:
+        return CityCorrespondence("no_match" if matches == 0 else "ambiguous_match", matches)
+    return CityCorrespondence(
+        "unique_name_xy_level", matches,
+        _compare_integer(selected, "serverId", reference.server_id, minimum=1),
+        _entity_profile(selected),
+    )
+
+
 def verify_city_body(body: bytes, reference: CityReference) -> CityVerification:
     """Compare anchors within one root.content entry; never combine entries.
 
@@ -139,6 +184,8 @@ def verify_city_body(body: bytes, reference: CityReference) -> CityVerification:
     The optional exact name is not case-folded or normalized. Duplicate matches
     remain ambiguous. Any skipped malformed entry or item limit prevents a
     unique-match claim. A match says nothing about shield units or ID stability.
+    The separate name/XY/level correspondence never supplies a missing region
+    or changes the strict result; its profile contains types, not values.
     """
     if not isinstance(reference, CityReference):
         raise ValueError("A city reference is required")
@@ -167,6 +214,8 @@ def verify_city_body(body: bytes, reference: CityReference) -> CityVerification:
     error = "entry_limit" if truncated else None
     candidates = matches = 0
     selected = None
+    named_matches = 0
+    named_selected = None
     diagnostic_counts: dict[tuple[str, ...], int] = {}
     for entry in entries[:limits.max_array_items]:
         if not isinstance(entry, dict) or not isinstance(entry.get("content"), dict):
@@ -179,29 +228,36 @@ def verify_city_body(body: bytes, reference: CityReference) -> CityVerification:
         candidates += 1
         comparisons = _anchor_comparisons(entry, content, reference)
         diagnostic_counts[comparisons] = diagnostic_counts.get(comparisons, 0) + 1
-        if (not _integer(entry.get("x")) or entry["x"] != reference.x
-                or not _integer(entry.get("y")) or entry["y"] != reference.y
+        xy_level_match = (
+            _integer(entry.get("x")) and entry["x"] == reference.x
+            and _integer(entry.get("y")) and entry["y"] == reference.y
+            and _integer(content.get("cityLevel"), minimum=1)
+            and content["cityLevel"] == reference.city_level
+        )
+        name_match = reference.player_name is None or (
+            isinstance(content.get("playerName"), str)
+            and content["playerName"] == reference.player_name
+        )
+        if xy_level_match and name_match and reference.player_name is not None:
+            named_matches += 1
+            named_selected = content
+        if (not xy_level_match or not name_match
                 or not _integer(content.get("serverId"), minimum=1)
-                or content["serverId"] != reference.server_id
-                or not _integer(content.get("cityLevel"), minimum=1)
-                or content["cityLevel"] != reference.city_level):
-            continue
-        if reference.player_name is not None and (
-                not isinstance(content.get("playerName"), str)
-                or content["playerName"] != reference.player_name):
+                or content["serverId"] != reference.server_id):
             continue
         matches += 1
         selected = content
 
     diagnostics = tuple(CityAnchorDiagnostic(comparisons, count)
                         for comparisons, count in sorted(diagnostic_counts.items()))
+    correspondence = _correspondence(reference, named_matches, named_selected, truncated)
     if truncated:
         return CityVerification("incomplete", error, True, candidates, matches,
-                                anchor_diagnostics=diagnostics)
+                                anchor_diagnostics=diagnostics, correspondence=correspondence)
     if matches != 1:
         return CityVerification("no_match" if matches == 0 else "ambiguous_match",
                                 candidates=candidates, matching_entries=matches,
-                                anchor_diagnostics=diagnostics)
+                                anchor_diagnostics=diagnostics, correspondence=correspondence)
 
     checks = ["outer_x_match", "outer_y_match", "server_id_match", "city_level_match"]
     if reference.player_name is not None:
@@ -214,17 +270,6 @@ def verify_city_body(body: bytes, reference: CityReference) -> CityVerification:
     else:
         contains = any(item["x"] == reference.x and item["y"] == reference.y for item in coords)
         checks.append("outer_within_footprint" if contains else "outer_outside_footprint")
-    profile = []
-    for field in ("playerId", "id", "unionId", "shieldEnd", "hasShield", "hadFire", "coords"):
-        if field not in selected:
-            kind = "absent"
-        elif field == "playerId" and _integer(selected[field], minimum=1, maximum=(1 << 63) - 1):
-            kind = "positive_integer"
-        elif field == "coords" and _footprint(coords):
-            kind = "xy_array"
-        else:
-            kind = _kind(selected[field])
-        profile.append(f"{field}:{kind}")
     return CityVerification("unique_match", candidates=candidates, matching_entries=1,
-                            checks=tuple(checks), entity_profile=tuple(profile),
-                            anchor_diagnostics=diagnostics)
+                            checks=tuple(checks), entity_profile=_entity_profile(selected),
+                            anchor_diagnostics=diagnostics, correspondence=correspondence)

@@ -173,11 +173,33 @@ class MonitorTests(unittest.TestCase):
         checks = [item["verification"] for item in map(json.loads, output.splitlines())
                   if item["status"] == "city_verification"]
         self.assertEqual(checks[0]["status"], "unique_match")
+        self.assertEqual(checks[0]["correspondence"]["status"], "unique_name_xy_level")
+        self.assertEqual(checks[0]["correspondence"]["region_check"], "match")
         diagnostics = checks[0]["anchor_diagnostics"]
         self.assertEqual(len(diagnostics), 1)
         self.assertEqual(diagnostics[0]["count"], 1)
         self.assertIn("outer_x:match", diagnostics[0]["comparisons"])
         self.assertIn("player_name:match", diagnostics[0]["comparisons"])
+        for value in ("SyntheticSecret", "987654321"):
+            self.assertNotIn(value, output)
+            self.assertNotIn(value, repr(commands))
+
+    def test_named_correspondence_is_emitted_without_promoting_missing_region(self):
+        reference = dict(server_id=17, x=123, y=456, city_level=22, player_name="SyntheticSecret")
+        body = json.dumps({"content": [{"x": 123, "y": 456, "content": {
+            "cityLevel": 22, "playerName": "SyntheticSecret", "playerId": 987654321,
+            "coords": [{"x": 123, "y": 456}]}}]}).encode()
+        result, output, _, commands = self.invoke(payload_line(body),
+            extra=("--verify-reference-stdin",), reference_input=json.dumps(reference).encode() + b"\n")
+        self.assertEqual(result, 0)
+        verification = next(item["verification"] for item in map(json.loads, output.splitlines())
+                            if item["status"] == "city_verification")
+        self.assertEqual(verification["status"], "no_match")
+        self.assertEqual(verification["entity_profile"], [])
+        correspondence = verification["correspondence"]
+        self.assertEqual(correspondence["status"], "unique_name_xy_level")
+        self.assertEqual(correspondence["region_check"], "absent")
+        self.assertIn("playerId:positive_integer", correspondence["entity_profile"])
         for value in ("SyntheticSecret", "987654321"):
             self.assertNotIn(value, output)
             self.assertNotIn(value, repr(commands))
