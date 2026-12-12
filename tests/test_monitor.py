@@ -129,6 +129,27 @@ class MonitorTests(unittest.TestCase):
         ))
         self.assertEqual(result, 0)
 
+    def test_invalid_reference_stops_before_job_capture_or_temporary_profile(self):
+        with tempfile.TemporaryDirectory() as directory:
+            executable = Path(directory) / "tshark.exe"
+            executable.write_bytes(b"synthetic placeholder, never executed")
+            output = StringIO()
+            with patch("pns_map_scanner.monitor.find_game_connection", return_value=CONNECTION), \
+                    patch("pns_map_scanner.monitor._create_capture_job") as job, \
+                    patch("pns_map_scanner.monitor.subprocess.Popen") as spawn, \
+                    patch("pns_map_scanner.monitor.tempfile.TemporaryDirectory") as profile, \
+                    patch("sys.stdout", output), patch("sys.stdin") as source:
+                source.buffer = BytesIO(b'{"token":"SyntheticSecret"}\n')
+                result = main(["--listen", "--tshark", str(executable), "--interface", INTERFACE,
+                               "--verify-reference-stdin"], _dedicated_host=True)
+            self.assertEqual(result, 2)
+            self.assertEqual(json.loads(output.getvalue()), {
+                "status": "failed", "reason": "capture_or_candidate_framing_failed"})
+            self.assertNotIn("SyntheticSecret", output.getvalue())
+            job.assert_not_called()
+            spawn.assert_not_called()
+            profile.assert_not_called()
+
     def test_synthetic_capture_outputs_only_schema_and_cleans_child_and_config(self):
         result, output, child, commands = self.invoke(payload_line(b'{"players":[{"name":"SyntheticSecret"}]}'))
         self.assertEqual(result, 0)
@@ -152,6 +173,11 @@ class MonitorTests(unittest.TestCase):
         checks = [item["verification"] for item in map(json.loads, output.splitlines())
                   if item["status"] == "city_verification"]
         self.assertEqual(checks[0]["status"], "unique_match")
+        diagnostics = checks[0]["anchor_diagnostics"]
+        self.assertEqual(len(diagnostics), 1)
+        self.assertEqual(diagnostics[0]["count"], 1)
+        self.assertIn("outer_x:match", diagnostics[0]["comparisons"])
+        self.assertIn("player_name:match", diagnostics[0]["comparisons"])
         for value in ("SyntheticSecret", "987654321"):
             self.assertNotIn(value, output)
             self.assertNotIn(value, repr(commands))
