@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QCoreApplication, QEvent, Qt
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from pns_map_scanner.models import ImportResult, Player, PlayerFilter
@@ -72,8 +72,14 @@ class ScannerWindowTests(unittest.TestCase):
 
     def make_window(self, store, source=None):
         window = ScannerWindow(store, source=source)
-        self.addCleanup(window.close)
+        self.addCleanup(self.cleanup_window, window)
         return window
+
+    def cleanup_window(self, window):
+        window.close()
+        window.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self.app.processEvents()
 
     def test_default_results_limit_pages_and_clear_table_keeps_database(self):
         store = FakeStore([sample_player(player_key=index, player_id=str(index)) for index in range(1, 502)])

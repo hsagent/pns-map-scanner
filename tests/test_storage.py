@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timezone
 import hashlib
@@ -67,7 +68,7 @@ class PlayerStoreTests(unittest.TestCase):
         for index, schema in enumerate(schemas):
             with self.subTest(schema=index):
                 path = self.root / f"foreign-{index}.db"
-                with sqlite3.connect(path) as db:
+                with closing(sqlite3.connect(path)) as db, db:
                     db.executescript(schema)
                     expected_schema = db.execute("SELECT sql FROM sqlite_master ORDER BY name").fetchall()
                 before = path.read_bytes()
@@ -75,7 +76,7 @@ class PlayerStoreTests(unittest.TestCase):
                     PlayerStore(path).initialize()
                 self.assertEqual(path.read_bytes(), before)
                 self.assertFalse(Path(str(path) + "-wal").exists())
-                with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
+                with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
                     self.assertEqual(db.execute("PRAGMA application_id").fetchone()[0], 0)
                     self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 0)
                     self.assertEqual(db.execute("SELECT sql FROM sqlite_master ORDER BY name").fetchall(),
@@ -97,7 +98,7 @@ class PlayerStoreTests(unittest.TestCase):
 
     def test_imports_legacy_readonly_and_idempotently(self) -> None:
         source = self.root / "legacy with spaces.db"
-        with sqlite3.connect(source) as db:
+        with closing(sqlite3.connect(source)) as db, db:
             db.executescript(_LEGACY_SCHEMA)
             db.executemany(
                 "INSERT INTO players VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -121,7 +122,7 @@ class PlayerStoreTests(unittest.TestCase):
 
     def test_legacy_wrong_schema_and_missing_file_are_rejected(self) -> None:
         source = self.root / "minigamer.db"
-        with sqlite3.connect(source) as db:
+        with closing(sqlite3.connect(source)) as db, db:
             db.execute("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT)")
         before = source.read_bytes()
         with self.assertRaises(LegacySchemaError):
@@ -136,7 +137,7 @@ class PlayerStoreTests(unittest.TestCase):
 
     def test_view_named_players_is_not_treated_as_trusted_legacy_table(self) -> None:
         source = self.root / "view.db"
-        with sqlite3.connect(source) as db:
+        with closing(sqlite3.connect(source)) as db, db:
             db.executescript(_LEGACY_SCHEMA.replace("players", "underlying"))
             db.execute("CREATE VIEW players AS SELECT * FROM underlying")
         with self.assertRaises(LegacySchemaError):
@@ -269,7 +270,7 @@ class PlayerStoreTests(unittest.TestCase):
         self.assertEqual(self.store.upsert_players([_player("A")]).inserted, 1)
         self.assertEqual(self.store.clear(), 2)
         self.assertTrue(self.store.get_setting("keep"))
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM scanner_aliases").fetchone()[0], 0)
 
 
