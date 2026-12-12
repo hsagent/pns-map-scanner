@@ -1,0 +1,209 @@
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication, QMessageBox
+
+from pns_map_scanner.models import ImportResult, Player, PlayerFilter
+from pns_map_scanner.storage import PlayerStore
+from pns_map_scanner.window import ScannerWindow
+
+
+def sample_player(**values) -> Player:
+    return Player(**{
+        "player_name": "Синтетический игрок", "player_id": "1",
+        "city_level": 10, "server_id": 42,
+        "last_seen_utc": "2026-12-12T10:00:00+00:00", "source": "test", **values,
+    })
+
+
+class FakeStore:
+    def __init__(self, rows=()) -> None:
+        self.rows = list(rows)
+        self.settings = {}
+        self.deleted = []
+        self.clear_calls = 0
+        self.import_calls = []
+        self.read_calls = []
+        self.filter_calls = []
+
+    def count_players(self, filters=PlayerFilter(), now_ms=None):
+        self.filter_calls.append(filters)
+        return len(self.rows)
+
+    def list_players(self, filters=PlayerFilter(), now_ms=None, limit=1000, offset=0):
+        self.read_calls.append((filters, limit, offset))
+        return self.rows[offset:offset + limit]
+
+    def get_setting(self, key, default=None):
+        return self.settings.get(key, default)
+
+    def set_setting(self, key, value):
+        self.settings[key] = value
+
+    def import_legacy(self, source):
+        self.import_calls.append(Path(source))
+        return ImportResult(unchanged=len(self.rows))
+
+    def delete_players(self, keys):
+        self.deleted.extend(keys)
+        self.rows = [row for row in self.rows if row.player_key not in keys]
+        return len(keys)
+
+    def clear(self):
+        self.clear_calls += 1
+        count = len(self.rows)
+        self.rows = []
+        return count
+
+
+class ScannerWindowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def make_window(self, store, source=None):
+        window = ScannerWindow(store, source=source)
+        self.addCleanup(window.close)
+        return window
+
+    def test_default_results_limit_pages_and_clear_table_keeps_database(self):
+        store = FakeStore([sample_player(player_key=index, player_id=str(index)) for index in range(1, 502)])
+        window = self.make_window(store)
+        self.assertEqual(window.pages.currentIndex(), 2)
+        self.assertFalse(window.poll_timer.isActive())
+        self.assertEqual(window.table.rowCount(), 500)
+        self.assertEqual(store.read_calls[-1][1:], (500, 0))
+        self.assertTrue(window.next_button.isEnabled())
+        window.next_page()
+        self.assertEqual(window.table.rowCount(), 1)
+        self.assertEqual(store.read_calls[-1][1:], (500, 500))
+        window.clear_table()
+        self.assertEqual(window.table.rowCount(), 0)
+        self.assertEqual(len(store.rows), 501)
+        self.assertEqual(store.clear_calls, 0)
+        window.load_all()
+        self.assertEqual(window.table.rowCount(), 500)
+
+    def test_numeric_sort_deletes_stable_key_only_after_confirmation(self):
+        store = FakeStore([sample_player(player_key=80, city_level=30), sample_player(player_key=90, city_level=2)])
+        window = self.make_window(store)
+        window.table.sortItems(1, Qt.SortOrder.AscendingOrder)
+        self.assertEqual(window.table.item(0, 1).text(), "2")
+        self.assertEqual(window.table.item(0, 0).data(Qt.ItemDataRole.UserRole), 90)
+        window.table.selectRow(0)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No):
+            window.delete_selected()
+        self.assertEqual(store.deleted, [])
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            window.delete_selected()
+        self.assertEqual(store.deleted, [90])
+        self.assertEqual(window.table.rowCount(), 1)
+
+    def test_filters_preserve_unicode_whitespace_and_map_unknown_fields(self):
+        store = FakeStore([sample_player(player_key=1, city_level=None, x=None, y=0)])
+        window = self.make_window(store)
+        window.name_edit.setText("  Игрок Ω  ")
+        window.alliance_edit.setText("TOP, союз")
+        window.alliance_mode.setCurrentIndex(window.alliance_mode.findData("excludes"))
+        window.case_sensitive.setChecked(True)
+        window.region_spin.setValue(42)
+        window.level_min.setValue(20)
+        window.level_max.setValue(40)
+        window.shield_combo.setCurrentIndex(window.shield_combo.findData("expired"))
+        window.fire_combo.setCurrentIndex(window.fire_combo.findData("yes"))
+        window.apply_filters()
+        expected = PlayerFilter(
+            name="  Игрок Ω  ", alliance="TOP, союз", alliance_mode="excludes",
+            case_sensitive=True, region=42, level_min=20, level_max=40, shield="expired", fire="yes",
+        )
+        self.assertEqual(store.filter_calls[-1], expected)
+        self.assertEqual(window.table.item(0, 4).text(), "—")
+        self.assertEqual(window.table.item(0, 6).text(), "—")
+        self.assertEqual(window.table.item(0, 5).text(), "—")
+        window.reset_filters()
+        self.assertEqual(store.filter_calls[-1], PlayerFilter())
+
+    def test_watch_polls_selected_source_stops_on_error_and_closes_timer(self):
+        store = FakeStore()
+        source = Path("synthetic-players.db")
+        window = self.make_window(store, source=source)
+        self.assertEqual(store.import_calls, [])
+        window._toggle_watch()
+        self.assertTrue(window.poll_timer.isActive())
+        self.assertEqual(store.import_calls, [source])
+        window._poll_source()
+        self.assertEqual(store.import_calls, [source, source])
+        with patch.object(store, "import_legacy", side_effect=sqlite3.OperationalError("private record must not appear")):
+            window._poll_source()
+        self.assertFalse(window.poll_timer.isActive())
+        self.assertNotIn("private record", window.watch_status.text())
+        window._toggle_watch()
+        self.assertTrue(window.poll_timer.isActive())
+        window.close()
+        self.assertFalse(window.poll_timer.isActive())
+
+    def test_cancel_import_does_not_reimport_previous_source(self):
+        store = FakeStore()
+        window = self.make_window(store, source=Path("previous-source.db"))
+        with patch("pns_map_scanner.window.QFileDialog.getOpenFileName", return_value=("", "")):
+            window._import_dialog()
+        self.assertEqual(store.import_calls, [])
+
+    def test_clear_database_confirmation_stops_watch_but_keeps_settings(self):
+        store = FakeStore([sample_player(player_key=7)])
+        store.settings["scan_settings"] = {"region_columns": 12}
+        window = self.make_window(store, source=Path("synthetic.db"))
+        window._toggle_watch()
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No):
+            window.clear_database()
+        self.assertEqual(store.clear_calls, 0)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            window.clear_database()
+        self.assertEqual(store.clear_calls, 1)
+        self.assertFalse(window.poll_timer.isActive())
+        self.assertEqual(store.settings["scan_settings"], {"region_columns": 12})
+
+    def test_settings_save_and_restore_without_starting_capture(self):
+        store = FakeStore()
+        window = self.make_window(store)
+        window.setting_widgets["region_columns"].setValue(3)
+        window.setting_widgets["region_cycles"].setValue(2)
+        window.setting_widgets["region_moves"].setValue(4)
+        window._save_settings()
+        restored = self.make_window(store)
+        self.assertEqual(restored.setting_widgets["region_columns"].value(), 3)
+        self.assertIn("= 24", restored.scan_plan_label.text())
+        self.assertFalse(restored.poll_timer.isActive())
+
+    def test_real_database_filter_display_and_table_clear(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            store = PlayerStore(Path(temporary) / "synthetic.db")
+            store.initialize()
+            store.upsert_players([
+                sample_player(player_id="100", player_name="Тестовый Ω", union_tag="ТЕСТ", city_level=31, x=12, y=34, observed_had_fire=False),
+                sample_player(player_id="101", player_name="Other", union_tag="OTHER", city_level=2),
+            ])
+            window = self.make_window(store)
+            try:
+                window.name_edit.setText("тестовый")
+                window.apply_filters()
+                self.assertEqual(window.table.rowCount(), 1)
+                self.assertEqual(window.table.item(0, 4).text(), "12, 34")
+                self.assertEqual(window.table.item(0, 6).text(), "Нет")
+                window.clear_table()
+                self.assertEqual(store.count_players(), 2)
+            finally:
+                window.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,16 @@
+/.venv/
+**/__pycache__/
+*.py[cod]
+*.egg-info/
+/build/
+/dist/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.pcap
+*.pcapng
+machine.local.json
+.env
+.env.*

@@ -1,0 +1,570 @@
+from __future__ import annotations
+
+from datetime import datetime
+from pathlib import Path
+import sqlite3
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import (
+    QAbstractItemView, QCheckBox, QComboBox, QFileDialog,
+    QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
+    QLineEdit, QListWidget, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton,
+    QScrollArea, QSpinBox, QStackedWidget, QTableWidget, QTableWidgetItem,
+    QVBoxLayout, QWidget,
+)
+
+from .models import PlayerFilter
+from .storage import PlayerStore
+
+
+SCANNER_STYLE = """
+QWidget { background: #1c1f23; color: #e5e9ed; font-size: 13px; }
+QMainWindow { background: #171a1e; }
+QListWidget { background: #202429; border: 1px solid #363c43; border-radius: 6px; outline: none; }
+QListWidget::item { padding: 13px 8px; margin: 3px; border-radius: 4px; }
+QListWidget::item:selected { background: #293c32; color: #8fe5b0; border: 1px solid #43b76c; }
+QGroupBox { border: 1px solid #3b424b; border-radius: 6px; margin-top: 10px; padding: 12px; }
+QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; color: #8fe5b0; }
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit { background: #252a30; border: 1px solid #444d57; border-radius: 4px; padding: 5px; }
+QPushButton { background: #30373f; border: 1px solid #4a545f; border-radius: 5px; padding: 7px 10px; }
+QPushButton:hover { background: #3b454f; }
+QPushButton:disabled { color: #828a93; background: #272c32; }
+QPushButton[primary="true"] { background: #235c3d; border-color: #42bb72; }
+QPushButton[danger="true"] { border-color: #bd5a63; }
+QTableWidget { background: #20252a; alternate-background-color: #272d33; border: 1px solid #414a54; gridline-color: #353e47; selection-background-color: #315443; }
+QHeaderView::section { background: #30373f; padding: 7px; border: 0; border-right: 1px solid #444d57; font-weight: 600; }
+QLabel[muted="true"] { color: #a4afb9; }
+QLabel[heading="true"] { font-size: 16px; font-weight: 600; color: #8fe5b0; }
+QCheckBox { spacing: 6px; }
+"""
+
+
+class _SortableItem(QTableWidgetItem):
+    """Sort the displayed page using values rather than numeric strings."""
+
+    def __init__(self, text: str, value=None, *, key: int | None = None) -> None:
+        super().__init__(text)
+        self.sort_value = (value is None, value if value is not None else 0)
+        self.setData(Qt.ItemDataRole.UserRole, key)
+        self.setFlags(self.flags() & ~Qt.ItemFlag.ItemIsEditable)
+
+    def __lt__(self, other: QTableWidgetItem) -> bool:
+        if isinstance(other, _SortableItem):
+            return self.sort_value < other.sort_value
+        return super().__lt__(other)
+
+
+def _text(value) -> str:
+    return "—" if value is None or value == "" else str(value)
+
+
+def _timestamp(value: int | None) -> str:
+    if value is None or value <= 0:
+        return "Нет"
+    try:
+        return datetime.fromtimestamp(value / 1000).astimezone().strftime("%d.%m.%Y %H:%M")
+    except (ValueError, OverflowError, OSError):
+        return "Неизвестно"
+
+
+class ScannerWindow(QMainWindow):
+    PAGE_SIZE = 500
+    POLL_MS = 3000
+
+    def __init__(self, store: PlayerStore, source: Path | None = None) -> None:
+        super().__init__()
+        self.store = store
+        self._offset = 0
+        self._total = 0
+        self._filters = PlayerFilter()
+        self._refreshing = False
+        self.setWindowTitle("PNS — Сканер карты")
+        self.resize(1170, 740)
+        self.setMinimumSize(850, 560)
+        self.setStyleSheet(SCANNER_STYLE)
+        self.poll_timer = QTimer(self)
+        self.poll_timer.setInterval(self.POLL_MS)
+        self.poll_timer.timeout.connect(self._poll_source)
+
+        central = QWidget()
+        layout = QHBoxLayout(central)
+        layout.setContentsMargins(8, 8, 8, 8)
+        self.navigation = QListWidget()
+        self.navigation.setFixedWidth(190)
+        self.navigation.addItems([
+            "Ручное сканирование", "Автосканирование",
+            "Игроки и результаты", "Настройки",
+        ])
+        self.pages = QStackedWidget()
+        self.pages.addWidget(self._manual_page())
+        self.pages.addWidget(self._auto_page())
+        self.pages.addWidget(self._players_page())
+        self.pages.addWidget(self._settings_page())
+        layout.addWidget(self.navigation)
+        layout.addWidget(self.pages, 1)
+        self.setCentralWidget(central)
+        self.navigation.currentRowChanged.connect(self.pages.setCurrentIndex)
+        self.navigation.setCurrentRow(2)
+        self._restore_settings()
+        saved_source = self._setting("source_path", "")
+        self.set_source_path(source if source is not None else saved_source, persist=False)
+        self._load_page()
+
+    @staticmethod
+    def _label(text: str, *, heading: bool = False) -> QLabel:
+        label = QLabel(text)
+        label.setWordWrap(True)
+        label.setProperty("heading" if heading else "muted", True)
+        return label
+
+    @staticmethod
+    def _button(text: str, slot, *, primary=False, danger=False) -> QPushButton:
+        button = QPushButton(text)
+        button.setProperty("primary", primary)
+        button.setProperty("danger", danger)
+        button.clicked.connect(slot)
+        return button
+
+    def _manual_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.addWidget(self._label("Наблюдение за данными карты", heading=True))
+        layout.addWidget(self._label(
+            "Выберите базу существующего сканера. Данные читаются из неё и сохраняются "
+            "в отдельную базу этого приложения. Исходный файл остаётся без изменений."
+        ))
+        source_row = QHBoxLayout()
+        self.source_path_edit = QLineEdit()
+        self.source_path_edit.setReadOnly(True)
+        self.source_path_edit.setPlaceholderText("База-источник не выбрана")
+        source_row.addWidget(self.source_path_edit, 1)
+        source_row.addWidget(self._button("Выбрать базу…", self._choose_source))
+        layout.addLayout(source_row)
+        actions = QHBoxLayout()
+        self.watch_button = self._button("Наблюдать за базой", self._toggle_watch, primary=True)
+        self.refresh_button = self._button("Обновить сейчас", self._refresh_source)
+        actions.addWidget(self.watch_button)
+        actions.addWidget(self.refresh_button)
+        actions.addStretch()
+        layout.addLayout(actions)
+        self.watch_status = self._label("Наблюдение остановлено.")
+        layout.addWidget(self.watch_status)
+        layout.addWidget(self._label(
+            "Проверка выбранной базы каждые 3 секунды. Захват игрового трафика и управление "
+            "картой ещё не подключены; новые записи появятся, когда их запишет источник."
+        ))
+        self.import_log = QPlainTextEdit()
+        self.import_log.setReadOnly(True)
+        self.import_log.setMaximumBlockCount(100)
+        self.import_log.setPlaceholderText("Здесь отображаются только итоги обновлений, без содержимого записей игроков.")
+        layout.addWidget(self.import_log, 1)
+        return page
+
+    def _auto_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.addWidget(self._label("Автоматическое сканирование карты", heading=True))
+        layout.addWidget(self._label("Захват трафика и перемещение карты — следующий этап."))
+        layout.addWidget(self._label(
+            "Сейчас доступно наблюдение за готовой базой на странице «Ручное сканирование». "
+            "Для самостоятельного сканирования нужно подтвердить JSON карты и откалибровать "
+            "перемещения выбранного устройства."
+        ))
+        start = QPushButton("Начать автосканирование")
+        start.setEnabled(False)
+        start.setToolTip("Будет доступно после подключения захвата и калибровки карты.")
+        layout.addWidget(start, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.scan_plan_label = self._label("")
+        layout.addWidget(self.scan_plan_label)
+        layout.addStretch()
+        return page
+
+    def _players_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        header = QHBoxLayout()
+        header.addWidget(self._label("Поиск игроков в базе", heading=True), 1)
+        self.show_filters = QCheckBox("Показать фильтры")
+        self.show_filters.setChecked(True)
+        header.addWidget(self.show_filters)
+        layout.addLayout(header)
+        self.filters_box = QWidget()
+        filters = QGridLayout(self.filters_box)
+        filters.setContentsMargins(0, 0, 0, 0)
+        self.name_edit = QLineEdit()
+        self.name_edit.setPlaceholderText("Часть имени игрока…")
+        self.name_edit.returnPressed.connect(self.apply_filters)
+        filters.addWidget(self.name_edit, 0, 0, 1, 8)
+        self.alliance_mode = QComboBox()
+        for text, value in (("Содержит", "contains"), ("Совпадает", "equals"), ("Исключить", "excludes")):
+            self.alliance_mode.addItem(text, value)
+        self.alliance_edit = QLineEdit()
+        self.alliance_edit.setPlaceholderText("Тег альянса; список через запятую")
+        self.alliance_edit.returnPressed.connect(self.apply_filters)
+        self.case_sensitive = QCheckBox("Учитывать регистр")
+        self.region_spin = self._spin(0, 999999, 0)
+        self.region_spin.setSpecialValueText("Все")
+        filters.addWidget(QLabel("Альянс"), 1, 0)
+        filters.addWidget(self.alliance_mode, 1, 1)
+        filters.addWidget(self.alliance_edit, 1, 2, 1, 3)
+        filters.addWidget(self.case_sensitive, 1, 5)
+        filters.addWidget(QLabel("Регион"), 1, 6)
+        filters.addWidget(self.region_spin, 1, 7)
+        self.level_min = self._spin(0, 999, 0)
+        self.level_max = self._spin(0, 999, 0)
+        self.level_min.setSpecialValueText("Любой")
+        self.level_max.setSpecialValueText("Любой")
+        self.shield_combo = QComboBox()
+        for text, value in (("Все", "all"), ("Со щитом", "active"), ("Нет", "none"), ("Истёк", "expired")):
+            self.shield_combo.addItem(text, value)
+        self.fire_combo = QComboBox()
+        for text, value in (("Все", "all"), ("Горит", "yes"), ("Нет", "no")):
+            self.fire_combo.addItem(text, value)
+        filters.addWidget(QLabel("Уровень от"), 2, 0)
+        filters.addWidget(self.level_min, 2, 1)
+        filters.addWidget(QLabel("до"), 2, 2)
+        filters.addWidget(self.level_max, 2, 3)
+        filters.addWidget(QLabel("Щит"), 2, 4)
+        filters.addWidget(self.shield_combo, 2, 5)
+        filters.addWidget(QLabel("Огонь"), 2, 6)
+        filters.addWidget(self.fire_combo, 2, 7)
+        filters.setColumnStretch(2, 1)
+        filters.setColumnStretch(5, 1)
+        layout.addWidget(self.filters_box)
+        self.show_filters.toggled.connect(self.filters_box.setVisible)
+        actions = QGridLayout()
+        for index, (text, slot, primary, danger) in enumerate((
+            ("Импорт базы…", self._import_dialog, False, False),
+            ("Все игроки", self.load_all, True, False),
+            ("По фильтрам", self.apply_filters, False, False),
+            ("Сбросить фильтры", self.reset_filters, False, False),
+            ("Очистить таблицу", self.clear_table, False, False),
+            ("Удалить выбранных", self.delete_selected, False, False),
+            ("Очистить БД", self.clear_database, False, True),
+        )):
+            actions.addWidget(self._button(text, slot, primary=primary, danger=danger), index // 4, index % 4)
+        layout.addLayout(actions)
+        self.results_status = self._label("")
+        layout.addWidget(self.results_status)
+        self.table = QTableWidget(0, 9)
+        self.table.setHorizontalHeaderLabels([
+            "Имя игрока", "Уровень", "Альянс", "Регион", "Координаты",
+            "Щит до", "Огонь", "Наблюдение", "ID игрока",
+        ])
+        self.table.setAlternatingRowColors(True)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSortingEnabled(True)
+        self.table.verticalHeader().setVisible(False)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.table.setColumnHidden(8, True)
+        self.table.setColumnWidth(0, 210)
+        layout.addWidget(self.table, 1)
+        paging = QHBoxLayout()
+        self.previous_button = self._button("← Назад", self.previous_page)
+        self.next_button = self._button("Далее →", self.next_page)
+        self.page_label = QLabel()
+        self.show_ids = QCheckBox("ID игроков")
+        self.show_ids.toggled.connect(lambda show: self.table.setColumnHidden(8, not show))
+        paging.addWidget(self.previous_button)
+        paging.addWidget(self.page_label)
+        paging.addWidget(self.next_button)
+        paging.addStretch()
+        paging.addWidget(self.show_ids)
+        layout.addLayout(paging)
+        layout.addWidget(self._label(
+            "Огонь и признаки щита отражают последнее наблюдение; данные могут устареть. "
+            "Сортировка действует в пределах страницы. Время щита показано по местному времени."
+        ))
+        return page
+
+    @staticmethod
+    def _spin(low: int, high: int, value: int) -> QSpinBox:
+        spin = QSpinBox()
+        spin.setRange(low, high)
+        spin.setValue(value)
+        return spin
+
+    def _settings_page(self) -> QWidget:
+        page = QWidget()
+        outer = QVBoxLayout(page)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        body = QWidget()
+        layout = QVBoxLayout(body)
+        layout.addWidget(self._label("Параметры сканера", heading=True))
+        layout.addWidget(self._label(
+            "Эти параметры сохраняются для следующего этапа. Устройство и координаты "
+            "будут доступны после подключения управления картой."
+        ))
+        self.setting_widgets = {}
+        groups = (
+            ("Паузы и движения", (
+                ("swipe_ms", "Длительность свайпа, мс", 333, 50, 5000),
+                ("capture_start_ms", "Пауза после старта захвата, мс", 330, 0, 30000),
+                ("swipe_pause_ms", "Пауза между свайпами, мс", 330, 0, 30000),
+                ("capture_stop_ms", "Пауза перед остановкой захвата, мс", 330, 0, 30000),
+                ("column_pause_ms", "Пауза между колонками, мс", 170, 0, 30000),
+            )),
+            ("Обычное сканирование", (
+                ("auto_cycles", "Количество циклов", 5, 1, 1000),
+                ("auto_moves", "Движений за цикл", 10, 1, 1000),
+                ("auto_pause_ms", "Пауза между циклами, мс", 3000, 0, 60000),
+            )),
+            ("Весь регион", (
+                ("region_moves", "Движений за цикл", 5, 1, 1000),
+                ("region_cycles", "Циклов в колонке", 11, 1, 1000),
+                ("region_columns", "Количество колонок", 25, 1, 1000),
+                ("region_pause_ms", "Пауза между циклами, мс", 100, 0, 60000),
+            )),
+        )
+        for title, definitions in groups:
+            group = QGroupBox(title)
+            form = QFormLayout(group)
+            for key, label, value, low, high in definitions:
+                spin = self._spin(low, high, value)
+                self.setting_widgets[key] = spin
+                spin.valueChanged.connect(self._update_scan_plan)
+                form.addRow(label, spin)
+            layout.addWidget(group)
+        self.settings_plan_label = self._label("")
+        layout.addWidget(self.settings_plan_label)
+        layout.addWidget(self._button("Сохранить настройки", self._save_settings, primary=True))
+        self.settings_status = self._label("")
+        layout.addWidget(self.settings_status)
+        layout.addStretch()
+        scroll.setWidget(body)
+        outer.addWidget(scroll)
+        return page
+
+    def _setting(self, key, default):
+        try:
+            return self.store.get_setting(key, default)
+        except (ValueError, OSError, sqlite3.Error):
+            return default
+
+    def _restore_settings(self) -> None:
+        settings = self._setting("scan_settings", {})
+        if isinstance(settings, dict):
+            for key, spin in self.setting_widgets.items():
+                value = settings.get(key)
+                if type(value) is int and spin.minimum() <= value <= spin.maximum():
+                    spin.setValue(value)
+        self._update_scan_plan()
+
+    def _save_settings(self) -> None:
+        try:
+            self.store.set_setting("scan_settings", {key: spin.value() for key, spin in self.setting_widgets.items()})
+        except (ValueError, OSError, sqlite3.Error):
+            self.settings_status.setText("Не удалось сохранить настройки.")
+            return
+        self.settings_status.setText("Настройки сохранены в базе приложения.")
+
+    def _update_scan_plan(self) -> None:
+        names = ("region_columns", "region_cycles", "region_moves")
+        if not all(name in self.setting_widgets for name in names):
+            return
+        columns, cycles, moves = (self.setting_widgets[key].value() for key in names)
+        text = f"План региона: {columns} колонок × {cycles} циклов × {moves} движений = {columns * cycles * moves}."
+        self.scan_plan_label.setText(text)
+        if hasattr(self, "settings_plan_label"):
+            self.settings_plan_label.setText(text)
+
+    def set_source_path(self, path: str | Path | None, *, persist: bool = True) -> None:
+        self.poll_timer.stop()
+        self.watch_button.setText("Наблюдать за базой")
+        self.watch_status.setText("Наблюдение остановлено.")
+        self.source_path_edit.setText(str(path) if path else "")
+        if persist:
+            try:
+                self.store.set_setting("source_path", str(path) if path else "")
+            except (ValueError, OSError, sqlite3.Error):
+                self.watch_status.setText("Путь выбран, но сохранить настройку не удалось.")
+
+    def _choose_source(self) -> bool:
+        path, _ = QFileDialog.getOpenFileName(self, "Выбрать базу игроков", self.source_path_edit.text(), "SQLite (*.db *.sqlite *.sqlite3);;Все файлы (*)")
+        if path:
+            self.set_source_path(path)
+            return True
+        return False
+
+    def _import_dialog(self) -> None:
+        if self._choose_source():
+            self._refresh_source()
+
+    def _refresh_source(self, _checked=False, *, quiet: bool = False) -> bool:
+        if self._refreshing:
+            return False
+        source = self.source_path_edit.text().strip()
+        if not source:
+            self.watch_status.setText("Сначала выберите базу-источник.")
+            return False
+        self._refreshing = True
+        try:
+            result = self.store.import_legacy(Path(source))
+            message = (f"Добавлено: {result.inserted}; обновлено: {result.updated}; "
+                       f"без изменений: {result.unchanged}; пропущено: {result.skipped}.")
+            self.watch_status.setText(message)
+            if not quiet or result.inserted or result.updated or result.skipped:
+                self.import_log.appendPlainText(datetime.now().strftime("%H:%M:%S") + "  " + message)
+            self._load_page()
+            return True
+        except (ValueError, OSError, sqlite3.Error):
+            self.poll_timer.stop()
+            self.watch_button.setText("Наблюдать за базой")
+            self.watch_status.setText("Не удалось прочитать базу-источник. Проверьте файл и его формат. Наблюдение остановлено.")
+            if not quiet:
+                QMessageBox.warning(self, "Импорт базы", "База не прочитана. Нужен файл с поддерживаемой таблицей players. База только с данными мини-игр не подходит. Исходный файл не изменён.")
+            return False
+        finally:
+            self._refreshing = False
+
+    def _toggle_watch(self) -> None:
+        if self.poll_timer.isActive():
+            self.poll_timer.stop()
+            self.watch_button.setText("Наблюдать за базой")
+            self.watch_status.setText("Наблюдение остановлено.")
+            return
+        if self._refresh_source():
+            self.poll_timer.start()
+            self.watch_button.setText("Остановить наблюдение")
+
+    def _poll_source(self) -> None:
+        self._refresh_source(quiet=True)
+
+    def apply_filters(self) -> None:
+        low, high = self.level_min.value(), self.level_max.value()
+        if low and high and low > high:
+            self.results_status.setText("Минимальный уровень не может быть больше максимального.")
+            return
+        self._filters = PlayerFilter(
+            name=self.name_edit.text(), alliance=self.alliance_edit.text().strip(),
+            alliance_mode=self.alliance_mode.currentData(), case_sensitive=self.case_sensitive.isChecked(),
+            region=self.region_spin.value() or None, level_min=low or None, level_max=high or None,
+            shield=self.shield_combo.currentData(), fire=self.fire_combo.currentData(),
+        )
+        self._offset = 0
+        self._load_page()
+
+    def load_all(self) -> None:
+        self._filters = PlayerFilter()
+        self._offset = 0
+        self._load_page()
+
+    def reset_filters(self) -> None:
+        self.name_edit.clear()
+        self.alliance_edit.clear()
+        self.alliance_mode.setCurrentIndex(0)
+        self.case_sensitive.setChecked(False)
+        for spin in (self.region_spin, self.level_min, self.level_max):
+            spin.setValue(0)
+        self.shield_combo.setCurrentIndex(0)
+        self.fire_combo.setCurrentIndex(0)
+        self.load_all()
+
+    def _load_page(self) -> None:
+        try:
+            total = self.store.count_players(self._filters)
+            if self._offset >= total:
+                self._offset = max(0, ((total - 1) // self.PAGE_SIZE) * self.PAGE_SIZE)
+            rows = self.store.list_players(self._filters, limit=self.PAGE_SIZE, offset=self._offset)
+        except (ValueError, OSError, sqlite3.Error):
+            self.clear_table()
+            self.results_status.setText("Не удалось прочитать базу приложения.")
+            return
+        self._total = total
+        self.table.setSortingEnabled(False)
+        self.table.setRowCount(len(rows))
+        for row, player in enumerate(rows):
+            coords = f"{player.x}, {player.y}" if player.x is not None and player.y is not None else "—"
+            alliance = player.union_tag or player.union_name
+            shield = _timestamp(player.shield_end_ms)
+            if player.shield_end_ms is None:
+                shield = "Есть (срок неизвестен)" if player.observed_has_shield is True else "Нет" if player.observed_has_shield is False else "—"
+            fire = "Горит" if player.observed_had_fire is True else "Нет" if player.observed_had_fire is False else "—"
+            values = [
+                (_text(player.player_name), player.player_name.casefold()),
+                (_text(player.city_level), player.city_level),
+                (_text(alliance), alliance.casefold() if alliance else None),
+                (_text(player.server_id), player.server_id),
+                (coords, (player.x, player.y) if coords != "—" else None),
+                (shield, player.shield_end_ms),
+                (fire, player.observed_had_fire),
+                (_text(player.last_seen_utc), player.last_seen_utc or None),
+                (_text(player.player_id), self._id_sort_value(player.player_id)),
+            ]
+            for column, (display, value) in enumerate(values):
+                item = _SortableItem(display, value, key=player.player_key)
+                if column == 7:
+                    item.setToolTip("Время последнего наблюдения источником (UTC).")
+                self.table.setItem(row, column, item)
+        self.table.setSortingEnabled(True)
+        shown = len(rows)
+        first = self._offset + 1 if shown else 0
+        self.results_status.setText(f"Найдено в базе: {total}. Показаны {first}–{self._offset + shown}.")
+        self.page_label.setText(f"{self._offset // self.PAGE_SIZE + 1} / {max(1, (total + self.PAGE_SIZE - 1) // self.PAGE_SIZE)}")
+        self.previous_button.setEnabled(self._offset > 0)
+        self.next_button.setEnabled(self._offset + shown < total)
+
+    def next_page(self) -> None:
+        if self._offset + self.PAGE_SIZE < self._total:
+            self._offset += self.PAGE_SIZE
+            self._load_page()
+
+    def previous_page(self) -> None:
+        if self._offset > 0:
+            self._offset = max(0, self._offset - self.PAGE_SIZE)
+            self._load_page()
+
+    def clear_table(self) -> None:
+        self.table.setRowCount(0)
+        self.results_status.setText("Таблица очищена. Записи остаются в базе.")
+        self.page_label.setText("—")
+        self.previous_button.setEnabled(False)
+        self.next_button.setEnabled(False)
+
+    def delete_selected(self) -> None:
+        keys = {self.table.item(index.row(), 0).data(Qt.ItemDataRole.UserRole) for index in self.table.selectionModel().selectedRows()}
+        keys.discard(None)
+        if not keys:
+            self.results_status.setText("Выберите строки для удаления.")
+            return
+        answer = QMessageBox.question(self, "Удалить игроков", f"Удалить выбранные записи ({len(keys)}) из базы приложения? Наблюдение остановится. Исходная база не изменится; при следующем импорте записи появятся снова.", QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.poll_timer.stop()
+        self.watch_button.setText("Наблюдать за базой")
+        self.watch_status.setText("Наблюдение остановлено.")
+        try:
+            self.store.delete_players(sorted(keys))
+        except (ValueError, OSError, sqlite3.Error):
+            self.results_status.setText("Удалить записи не удалось.")
+            return
+        self._load_page()
+
+    def clear_database(self) -> None:
+        answer = QMessageBox.question(self, "Очистить базу", "Удалить всех игроков из базы приложения? Исходная база и настройки останутся без изменений. При следующем импорте записи появятся снова.", QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.poll_timer.stop()
+        self.watch_button.setText("Наблюдать за базой")
+        try:
+            self.store.clear()
+        except (ValueError, OSError, sqlite3.Error):
+            self.results_status.setText("Очистить базу не удалось.")
+            return
+        self._offset = 0
+        self._load_page()
+
+    def closeEvent(self, event) -> None:
+        self.poll_timer.stop()
+        super().closeEvent(event)
+
+    @staticmethod
+    def _id_sort_value(value):
+        if value is None or value == "":
+            return None
+        value = str(value)
+        return (0, int(value)) if value.isdecimal() else (1, value.casefold())
