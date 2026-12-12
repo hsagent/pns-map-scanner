@@ -1,0 +1,181 @@
+from __future__ import annotations
+
+import unittest
+
+from pns_map_scanner.connections import GameConnection
+from pns_map_scanner.stream import DiscoveryStream, DiscoveryStreamError, parse_payload_line
+
+
+def frame(body: bytes) -> bytes:
+    header = bytearray(47)
+    header[:2] = b"\x80 "
+    header[4:8] = (len(body) + 39).to_bytes(4, "big")
+    header[43:47] = len(body).to_bytes(4, "big")
+    return bytes(header) + body
+
+
+def line(sequence: int, payload: bytes, *, source="198.51.100.10", port=8013) -> bytes:
+    return f"1\t1.25\t{source}\t192.0.2.10\t{port}\t50000\t{sequence & 0xFFFFFFFF}\t{payload.hex()}\n".encode()
+
+
+def make_stream(**limits):
+    return DiscoveryStream(GameConnection("192.0.2.10", 50000, "198.51.100.10", 8013, 1), **limits)
+
+
+class DiscoveryStreamTests(unittest.TestCase):
+    def test_integration_split_frames_and_catalog_dedup(self):
+        stream = make_stream()
+        first = frame(b'{"players":[{"id":1,"x":2}]}')
+        for offset in range(0, len(first), 7):
+            stream.add_line(line(100 + offset, first[offset:offset + 7]))
+        self.assertTrue(stream.synchronized)
+        second = frame(b'{"players":[{"id":9,"x":8}]}')
+        result = stream.add_line(line(100 + len(first), second))
+        self.assertEqual(len(result), 1)
+        self.assertEqual(stream.frames, 2)
+        self.assertEqual(len(stream.catalog.observations), 1)
+        self.assertEqual(stream.catalog.observations[0].occurrences, 2)
+        self.assertEqual(stream.pending_bytes, 0)
+
+    def test_starting_suffix_never_becomes_plain_json_root(self):
+        stream = make_stream()
+        suffix = b'{"players":[{"id":123}]},"remaining":true}'
+        self.assertEqual(stream.add_line(line(100, suffix)), ())
+        self.assertFalse(stream.synchronized)
+        result = stream.add_line(line(100 + len(suffix), frame(b'{"x":1}')))
+        self.assertEqual(len(result), 1)
+        self.assertNotIn("players", repr(result))
+        self.assertEqual(stream.skipped_prefix_bytes, len(suffix))
+
+    def test_out_of_order_tcp_before_and_after_sync_is_reassembled(self):
+        stream = make_stream()
+        data = frame(b'{"players":[]}')
+        stream.add_line(line(120, data[20:]))
+        result = stream.add_line(line(100, data[:20]))
+        self.assertEqual(len(result), 1)
+        next_sequence = 100 + len(data)
+        stream.add_line(line(next_sequence + 20, data[20:]))
+        self.assertGreater(stream.pending_bytes, 0)
+        self.assertEqual(len(stream.add_line(line(next_sequence, data[:20]))), 1)
+
+    def test_initial_opaque_frame_is_skipped_whole_without_nested_frame_promotion(self):
+        stream = make_stream()
+        opaque = frame(b'opaque prefix ' + frame(b'{"players":[]}') + b' suffix')
+        result = stream.add_line(line(100, opaque + frame(b'{"x":1}')))
+        self.assertEqual(len(result), 1)
+        self.assertNotIn("players", repr(result))
+        self.assertEqual(stream.skipped_prefix_bytes, len(opaque))
+
+    def test_partial_candidate_body_is_not_searched_for_nested_binary_frame(self):
+        stream = make_stream()
+        body = b'opaque prefix ' + frame(b'{"players":[]}') + b' missing tail'
+        data = frame(body)
+        result = stream.add_line(line(100, data[:-13]))
+        self.assertEqual(result, ())
+        self.assertFalse(stream.synchronized)
+        self.assertEqual(stream.catalog.accepted, 0)
+
+    def test_duplicate_and_partial_retransmissions_do_not_duplicate_shapes(self):
+        stream = make_stream()
+        data = frame(b'{"id":1}')
+        stream.add_line(line(100, data))
+        self.assertEqual(stream.add_line(line(100, data)), ())
+        following = frame(b'{"x":2}')
+        self.assertEqual(len(stream.add_line(line(100 + len(data) - 5, data[-5:] + following))), 1)
+        self.assertEqual(stream.catalog.accepted, 2)
+
+    def test_pending_overlap_conflict_fails_closed_and_clears_bytes(self):
+        stream = make_stream()
+        stream.add_line(line(100, b"synthetic"))
+        with self.assertRaisesRegex(DiscoveryStreamError, "^Conflicting TCP overlap$"):
+            stream.add_line(line(100, b"different"))
+        self.assertTrue(stream.failed)
+        self.assertEqual(stream.pending_bytes, 0)
+        with self.assertRaisesRegex(DiscoveryStreamError, "requires restart"):
+            stream.add_line(line(100, frame(b'{}')))
+
+    def test_conflicting_overlap_already_fed_to_decoder_is_rejected(self):
+        for complete in (False, True):
+            with self.subTest(complete=complete):
+                stream = make_stream()
+                first = frame(b'{"id":1}')
+                stream.add_line(line(100, first))
+                next_sequence = 100 + len(first)
+                second = frame(b'{"x":2}')
+                stream.add_line(line(next_sequence, second if complete else second[:20]))
+                changed = bytearray(second)
+                changed[10] ^= 1
+                with self.assertRaisesRegex(DiscoveryStreamError, "Conflicting TCP overlap"):
+                    stream.add_line(line(next_sequence, bytes(changed)))
+                self.assertEqual(stream.pending_bytes, 0)
+                self.assertEqual(stream._history, b"")
+
+    def test_exact_flow_mismatch_and_malformed_lines_fail_without_values(self):
+        for payload in (line(100, frame(b'{}'), source="198.51.100.11"), b"SyntheticSecret\n"):
+            with self.subTest(size=len(payload)):
+                stream = make_stream()
+                with self.assertRaises(DiscoveryStreamError) as error:
+                    stream.add_line(payload)
+                self.assertTrue(stream.failed)
+                self.assertEqual(stream.pending_bytes, 0)
+                self.assertNotIn("SyntheticSecret", str(error.exception))
+
+    def test_capture_gap_is_not_skipped_to_later_frame(self):
+        stream = make_stream()
+        data = frame(b'{"x":1}')
+        stream.add_line(line(100, data))
+        self.assertEqual(stream.add_line(line(100 + len(data) + 7, frame(b'{"id":2}'))), ())
+        self.assertEqual(stream.catalog.accepted, 1)
+        self.assertGreater(stream.pending_bytes, 0)
+
+    def test_sequence_wrap_is_continuous(self):
+        stream = make_stream()
+        data = frame(b'{"x":1}')
+        start = (1 << 32) - 10
+        stream.add_line(line(start, data[:20]))
+        result = stream.add_line(line(start + 20, data[20:]))
+        self.assertEqual(len(result), 1)
+        self.assertEqual(stream.pending_bytes, 0)
+
+    def test_byte_and_segment_budgets_clear_raw_state(self):
+        for limits, payloads in (
+            ({"max_pending_bytes": 3}, [(100, b"four")]),
+            ({"max_segments": 1}, [(100, b"a"), (102, b"b")]),
+        ):
+            with self.subTest(limits=limits):
+                stream = make_stream(**limits)
+                with self.assertRaisesRegex(DiscoveryStreamError, "buffering limit"):
+                    for sequence, payload in payloads:
+                        stream.add_line(line(sequence, payload))
+                self.assertEqual(stream.pending_bytes, 0)
+                self.assertTrue(stream.failed)
+
+    def test_invalid_json_after_sync_is_rejected_whole_without_losing_catalog(self):
+        stream = make_stream()
+        first = frame(b'{"x":1}')
+        stream.add_line(line(100, first))
+        bad = frame(b'{"outer":{"id":2}')
+        result = stream.add_line(line(100 + len(first), bad))
+        self.assertEqual(result[0].error, "invalid_json")
+        self.assertEqual(result[0].paths, ())
+        self.assertEqual(stream.catalog.accepted, 1)
+        self.assertEqual(stream.catalog.rejected, 1)
+        self.assertFalse(stream.failed)
+
+    def test_close_drops_only_pending_bytes(self):
+        stream = make_stream()
+        data = frame(b'{"x":1}')
+        stream.add_line(line(100, data))
+        stream.add_line(line(100 + len(data), frame(b'{}')[:10]))
+        stream.close()
+        self.assertEqual(stream.pending_bytes, 0)
+        self.assertEqual(stream.catalog.accepted, 1)
+
+    def test_record_repr_and_errors_do_not_expose_payload(self):
+        record = parse_payload_line(line(100, b"SyntheticSecret"))
+        self.assertNotIn("SyntheticSecret", repr(record))
+        for value in (b"", b"secret" * 30001, line(100, b'{}').replace(b"1.25", b"nan"),
+                      line(100, b'{}').replace(b"7b7d", b"zzzz")):
+            with self.subTest(size=len(value)):
+                with self.assertRaisesRegex(ValueError, "^Invalid capture line$"):
+                    parse_payload_line(value)

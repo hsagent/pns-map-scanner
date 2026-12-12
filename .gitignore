@@ -14,3 +14,4 @@
 machine.local.json
 .env
 .env.*
+/work/

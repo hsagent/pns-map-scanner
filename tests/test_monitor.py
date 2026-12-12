@@ -1,0 +1,159 @@
+from __future__ import annotations
+
+from io import BytesIO, StringIO
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from pns_map_scanner.connections import GameConnection
+from pns_map_scanner.monitor import capture_environment, main, parser
+
+
+INTERFACE = r"\Device\NPF_{01234567-89ab-cdef-0123-456789abcdef}"
+CONNECTION = GameConnection("192.0.2.10", 50000, "198.51.100.10", 8013, 1)
+
+
+def payload_line(body: bytes) -> bytes:
+    header = bytearray(47)
+    header[:2] = b"\x80 "
+    header[4:8] = (len(body) + 39).to_bytes(4, "big")
+    header[43:47] = len(body).to_bytes(4, "big")
+    return (f"1\t1.25\t198.51.100.10\t192.0.2.10\t8013\t50000\t100\t"
+            f"{(bytes(header) + body).hex()}\n").encode()
+
+
+class FakeProcess:
+    def __init__(self, data: bytes, *, code=0):
+        self.stdout = BytesIO(data)
+        self.code = code
+        self.killed = False
+        self.finished = False
+
+    def poll(self):
+        return self.code if self.finished else None
+
+    def wait(self, timeout):
+        self.finished = True
+        return self.code
+
+    def kill(self):
+        self.killed = True
+
+
+class MonitorTests(unittest.TestCase):
+    def test_parser_is_inert_and_requires_explicit_mode(self):
+        with patch("pns_map_scanner.monitor.subprocess.Popen") as spawn:
+            args = parser().parse_args(["--listen", "--duration", "0"])
+            self.assertEqual(args.duration, 0)
+            self.assertFalse(spawn.called)
+            with patch("sys.stderr"):
+                with self.assertRaises(SystemExit):
+                    parser().parse_args([])
+
+    def test_environment_is_isolated_without_modifying_parent(self):
+        original = {"SSLKEYLOGFILE": "synthetic-key-path", "Wireshark_Config_Dir": "old",
+                    "LUA_PATH": "old-lua", "PATH": "synthetic-path", "LOCALAPPDATA": "local"}
+        with patch.dict(os.environ, original, clear=True):
+            result = capture_environment("synthetic-config")
+            self.assertEqual(result["WIRESHARK_CONFIG_DIR"], "synthetic-config")
+            self.assertEqual(result["PATH"], "synthetic-path")
+            self.assertFalse(any(key.upper() in {"SSLKEYLOGFILE", "LUA_PATH"} for key in result))
+            self.assertEqual(dict(os.environ), {key.upper(): value for key, value in original.items()})
+
+    def test_listing_reads_ownership_without_starting_capture_or_creating_files(self):
+        output = StringIO()
+        with patch("pns_map_scanner.monitor.find_game_connections", return_value=(CONNECTION,)) as find:
+            with patch("pns_map_scanner.monitor.subprocess.Popen") as spawn, patch("sys.stdout", output):
+                self.assertEqual(main(["--list-connections"]), 0)
+        find.assert_called_once_with(8013)
+        spawn.assert_not_called()
+        self.assertEqual(json.loads(output.getvalue())["remote_port"], 8013)
+
+    def test_invalid_launch_settings_cannot_start_capture(self):
+        for argv in (["--listen"], ["--listen", "--duration", "301"], ["--listen", "--duration", "-1"]):
+            with self.subTest(argv=argv):
+                with patch("pns_map_scanner.monitor.subprocess.Popen") as spawn, patch("sys.stdout", StringIO()):
+                    self.assertEqual(main(argv), 2)
+                    spawn.assert_not_called()
+
+    def invoke(self, data, *, code=0, extra=()):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        executable = Path(temporary.name) / "tshark.exe"
+        executable.write_bytes(b"synthetic placeholder, never executed")
+        child = FakeProcess(data, code=code)
+        output = StringIO()
+        configs = []
+        commands = []
+
+        def spawn(command, **kwargs):
+            commands.append(command)
+            configs.append(Path(kwargs["env"]["WIRESHARK_CONFIG_DIR"]))
+            self.assertTrue(configs[-1].is_dir())
+            return child
+
+        with patch("pns_map_scanner.monitor.find_game_connection", return_value=CONNECTION):
+            with patch("pns_map_scanner.monitor._create_capture_job", return_value=1) as job:
+                with patch("pns_map_scanner.monitor.subprocess.Popen", side_effect=spawn), patch("sys.stdout", output):
+                    result = main(["--listen", "--tshark", str(executable), "--interface", INTERFACE, *extra],
+                                  _dedicated_host=True)
+        job.assert_called_once()
+        self.assertTrue(child.stdout.closed)
+        self.assertTrue(all(not config.exists() for config in configs))
+        return result, output.getvalue(), child, commands
+
+    def test_pinned_flow_is_checked_before_job_or_process_start(self):
+        with patch("pns_map_scanner.monitor.find_game_connection", return_value=CONNECTION):
+            with patch("pns_map_scanner.monitor._create_capture_job") as create_job:
+                with patch("pns_map_scanner.monitor.subprocess.Popen") as spawn:
+                    with tempfile.TemporaryDirectory() as directory, patch("sys.stdout", StringIO()):
+                        executable = Path(directory) / "tshark.exe"
+                        executable.write_bytes(b"synthetic")
+                        args = ["--listen", "--tshark", str(executable), "--interface", INTERFACE,
+                                "--expected-pid", "999", "--expected-local-ip", CONNECTION.local_ip,
+                                "--expected-local-port", str(CONNECTION.local_port),
+                                "--expected-remote-ip", CONNECTION.remote_ip]
+                        self.assertEqual(main(args, _dedicated_host=True), 2)
+        create_job.assert_not_called()
+        spawn.assert_not_called()
+
+    def test_matching_pin_allows_only_the_selected_connection(self):
+        result, _, _, _ = self.invoke(b"", extra=(
+            "--expected-pid", "1", "--expected-local-ip", CONNECTION.local_ip,
+            "--expected-local-port", str(CONNECTION.local_port),
+            "--expected-remote-ip", CONNECTION.remote_ip,
+        ))
+        self.assertEqual(result, 0)
+
+    def test_synthetic_capture_outputs_only_schema_and_cleans_child_and_config(self):
+        result, output, child, commands = self.invoke(payload_line(b'{"players":[{"name":"SyntheticSecret"}]}'))
+        self.assertEqual(result, 0)
+        messages = [json.loads(item) for item in output.splitlines()]
+        self.assertEqual([item["status"] for item in messages], ["listening", "schema", "summary"])
+        self.assertIn("$.players[].name:string", messages[1]["paths"])
+        self.assertNotIn("SyntheticSecret", output)
+        self.assertEqual(messages[-1]["accepted"], 1)
+        self.assertFalse(child.killed)
+        self.assertNotIn("-w", commands[0])
+        self.assertIn("duration:30", commands[0])
+
+    def test_bad_line_kills_only_owned_process_and_reports_static_failure(self):
+        result, output, child, _ = self.invoke(b"SyntheticSecret\n")
+        self.assertEqual(result, 2)
+        self.assertTrue(child.killed)
+        self.assertNotIn("SyntheticSecret", output)
+        self.assertIn('"status":"failed"', output)
+
+    def test_capture_tool_failure_returns_nonzero(self):
+        result, output, _, _ = self.invoke(b"", code=1)
+        self.assertEqual(result, 2)
+        self.assertIn('"accepted":0', output)
+
+    def test_library_invocation_cannot_contain_calling_process_in_windows_job(self):
+        with patch("pns_map_scanner.monitor._create_capture_job") as create_job:
+            with patch("sys.stdout", StringIO()):
+                self.assertEqual(main(["--listen"]), 2)
+        create_job.assert_not_called()

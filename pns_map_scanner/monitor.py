@@ -1,0 +1,182 @@
+"""Explicit standalone passive schema monitor. Importing starts nothing."""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+from ctypes import wintypes
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+from .connections import capture_arguments, find_game_connection, find_game_connections
+from .stream import DiscoveryStream, DiscoveryStreamError, MAX_LINE_BYTES
+
+
+def parser() -> argparse.ArgumentParser:
+    result = argparse.ArgumentParser(description="PNS Map Scanner — passive schema discovery")
+    mode = result.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--list-connections", action="store_true")
+    mode.add_argument("--listen", action="store_true")
+    result.add_argument("--source", choices=("auto", "pc", "ldplayer"), default="auto")
+    result.add_argument("--port", type=int, choices=(8013, 8085), default=8013)
+    result.add_argument("--tshark", type=Path)
+    result.add_argument("--interface")
+    result.add_argument("--expected-pid", type=int)
+    result.add_argument("--expected-local-ip")
+    result.add_argument("--expected-local-port", type=int)
+    result.add_argument("--expected-remote-ip")
+    result.add_argument("--duration", type=int, default=30,
+                        help="Seconds, 1..300; 0 means continuous until Ctrl+C")
+    return result
+
+
+def capture_environment(config_dir: str) -> dict[str, str]:
+    """Keep keys, global Wireshark profiles and plugins out of this capture."""
+    excluded = {"SSLKEYLOGFILE", "WIRESHARK_APPDATA", "WIRESHARK_CONFIG_DIR",
+                "WIRESHARK_PLUGIN_DIR", "WIRESHARK_PLUGIN_DIRS", "WIRESHARK_EXTCAP_DIR",
+                "LUA_PATH", "LUA_CPATH", "PYTHONHOME", "PYTHONPATH"}
+    environment = {key: value for key, value in os.environ.items() if key.upper() not in excluded}
+    environment["WIRESHARK_CONFIG_DIR"] = config_dir
+    return environment
+
+
+def _create_capture_job() -> int:
+    # The monitor is a separate process; never call this from the GUI process.
+    if os.name != "nt":
+        raise OSError("Windows capture containment required")
+
+    class BasicLimits(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+            ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        ]
+
+    class ExtendedLimits(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", BasicLimits), ("IoInfo", ctypes.c_uint64 * 6),
+            ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    kernel.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    kernel.SetInformationJobObject.restype = wintypes.BOOL
+    kernel.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel.AssignProcessToJobObject.restype = wintypes.BOOL
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.restype = wintypes.BOOL
+    job = kernel.CreateJobObjectW(None, None)
+    if not job:
+        raise OSError("Capture containment failed")
+    limits = ExtendedLimits()
+    limits.BasicLimitInformation.LimitFlags = 0x2000  # KILL_ON_JOB_CLOSE
+    if (not kernel.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits))
+            or not kernel.AssignProcessToJobObject(job, kernel.GetCurrentProcess())):
+        kernel.CloseHandle(job)
+        raise OSError("Capture containment failed")
+    # This sole noninherited handle is closed by the OS when the host exits.
+    return int(job)
+
+
+def _emit(value: dict) -> None:
+    print(json.dumps(value, ensure_ascii=True, separators=(",", ":")), flush=True)
+
+
+def main(argv: list[str] | None = None, *, _dedicated_host: bool = False) -> int:
+    """List flows or listen inside a dedicated python -m host process.
+
+    The listener assigns its own process tree to a kill-on-close Windows job.
+    A library call must never assign the caller process to that job.
+    """
+    args = parser().parse_args(argv)
+    child = None
+    stream = None
+    result = 0
+    try:
+        if args.list_connections:
+            connections = find_game_connections(args.port)
+            for item in connections:
+                if args.source in ("auto", item.source):
+                    _emit({"source": item.source, "pid": item.process_id,
+                           "local_ip": item.local_ip, "local_port": item.local_port,
+                           "remote_ip": item.remote_ip, "remote_port": item.remote_port})
+            return 0
+        if not 0 <= args.duration <= 300:
+            raise ValueError()
+        if not _dedicated_host:
+            raise ValueError()
+        if (args.tshark is None or not args.tshark.is_absolute()
+                or args.tshark.name.lower() != "tshark.exe" or not args.tshark.is_file()
+                or args.interface is None):
+            raise ValueError()
+        connection = find_game_connection(args.source, args.port)
+        expected = (args.expected_pid, args.expected_local_ip, args.expected_local_port, args.expected_remote_ip)
+        if any(value is not None for value in expected):
+            actual = (connection.process_id, connection.local_ip, connection.local_port, connection.remote_ip)
+            if expected != actual:
+                raise ValueError()
+        command = [str(args.tshark), *capture_arguments(args.interface, connection)]
+        if args.duration:
+            command.extend(["-a", f"duration:{args.duration}"])
+        stream = DiscoveryStream(connection)
+        _job = _create_capture_job()
+        with tempfile.TemporaryDirectory(prefix="pns-map-schema-") as config_dir:
+            child = subprocess.Popen(
+                command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, close_fds=True,
+                env=capture_environment(config_dir), creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            try:
+                if child.stdout is None:
+                    raise OSError()
+                _emit({"status": "listening", "framing": "candidate_47_byte",
+                       "duration": args.duration, "player_mapping": "unconfirmed"})
+                while True:
+                    line = child.stdout.readline(MAX_LINE_BYTES + 2)
+                    if not line:
+                        break
+                    if len(line) > MAX_LINE_BYTES or not line.endswith(b"\n"):
+                        raise DiscoveryStreamError("Invalid capture line")
+                    for shape in stream.add_line(line):
+                        _emit({"status": "schema", "paths": shape.paths,
+                               "truncated": shape.truncated, "flags": shape.flags,
+                               "error": shape.error})
+                result = 0 if child.wait(timeout=5) == 0 else 2
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait(timeout=5)
+                if child.stdout is not None:
+                    child.stdout.close()
+    except KeyboardInterrupt:
+        result = 0
+    except (OSError, ValueError, subprocess.SubprocessError):
+        # Never display raw stderr, command line, captured bytes or exceptions.
+        _emit({"status": "failed", "reason": "capture_or_candidate_framing_failed"})
+        result = 2
+    finally:
+        if stream is not None:
+            pending = stream.pending_bytes
+            stream.close()
+            _emit({"status": "summary", "records": stream.records,
+                   "payload_bytes": stream.payload_bytes, "frames": stream.frames,
+                   "accepted": stream.catalog.accepted, "rejected": stream.catalog.rejected,
+                   "unique_shapes": len(stream.catalog.observations),
+                   "evicted_shapes": stream.catalog.evicted, "pending_bytes": pending,
+                   "synchronized": stream.synchronized,
+                   "skipped_prefix_bytes": stream.skipped_prefix_bytes})
+    return result
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(_dedicated_host=True))
