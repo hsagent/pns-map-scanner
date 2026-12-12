@@ -1,0 +1,176 @@
+"""Transient comparison of one user-supplied city with one complete message.
+
+This is verification, not a player importer. No arbitrary recursive lookup,
+ID fallback, time conversion, logging, or file/network I/O is performed.
+Returned summaries contain static labels and counts only.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import BinaryIO
+
+from .schema import ShapeLimits, _load, _too_deep
+
+
+def _integer(value: object, *, minimum: int = 0, maximum: int = (1 << 31) - 1) -> bool:
+    return type(value) is int and minimum <= value <= maximum
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class CityReference:
+    server_id: int
+    x: int
+    y: int
+    city_level: int
+    player_name: str | None = None
+
+    def __post_init__(self) -> None:
+        if (not _integer(self.server_id, minimum=1)
+                or not _integer(self.x) or not _integer(self.y)
+                or not _integer(self.city_level, minimum=1)):
+            raise ValueError("Invalid city reference")
+        name = self.player_name
+        if name is not None and (not isinstance(name, str) or not name.strip()
+                                 or len(name) > 256 or not name.isprintable()):
+            raise ValueError("Invalid city reference")
+
+
+def read_city_reference(source: BinaryIO) -> CityReference:
+    """Read one bounded private stdin line, never a file or CLI value."""
+    body = source.readline(4097)
+    if not isinstance(body, bytes) or len(body) > 4096:
+        raise ValueError("Invalid city reference")
+    try:
+        text = body.decode("utf-8")
+        if _too_deep(text, 4):
+            raise ValueError()
+        value = _load(text)
+        required = {"server_id", "x", "y", "city_level"}
+        if (not isinstance(value, dict) or not required <= value.keys()
+                or not value.keys() <= required | {"player_name"}):
+            raise ValueError()
+        return CityReference(**value)
+    except (TypeError, ValueError, UnicodeError, RecursionError):
+        raise ValueError("Invalid city reference") from None
+
+
+@dataclass(frozen=True, slots=True)
+class CityVerification:
+    status: str
+    error: str | None = None
+    truncated: bool = False
+    candidates: int = 0
+    matching_entries: int = 0
+    checks: tuple[str, ...] = ()
+    entity_profile: tuple[str, ...] = ()
+
+
+def _kind(value: object) -> str:
+    if value is None:
+        return "null"
+    if type(value) is bool:
+        return "boolean"
+    if isinstance(value, (int, float)):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, list):
+        return "array"
+    return "object"
+
+
+def _footprint(value: object) -> bool:
+    return (isinstance(value, list) and 1 <= len(value) <= 16
+            and all(isinstance(item, dict) and _integer(item.get("x"))
+                    and _integer(item.get("y")) for item in value))
+
+
+def verify_city_body(body: bytes, reference: CityReference) -> CityVerification:
+    """Compare anchors within one root.content entry; never combine entries.
+
+    Coordinates are compared directly, without guessed offsets or swapping.
+    The optional exact name is not case-folded or normalized. Duplicate matches
+    remain ambiguous. Any skipped malformed entry or item limit prevents a
+    unique-match claim. A match says nothing about shield units or ID stability.
+    """
+    if not isinstance(reference, CityReference):
+        raise ValueError("A city reference is required")
+    limits = ShapeLimits()
+    if not isinstance(body, bytes):
+        return CityVerification("invalid_json", error="body_type")
+    if len(body) > limits.max_body_bytes:
+        return CityVerification("invalid_json", error="body_limit", truncated=True)
+    try:
+        text = body.decode("utf-8")
+    except UnicodeError:
+        return CityVerification("invalid_json", error="invalid_utf8")
+    if _too_deep(text, limits.max_depth):
+        return CityVerification("invalid_json", error="depth_limit", truncated=True)
+    try:
+        root = _load(text)
+    except (ValueError, RecursionError):
+        return CityVerification("invalid_json", error="invalid_json")
+    if not isinstance(root, dict):
+        return CityVerification("invalid_shape", error="root_type")
+    entries = root.get("content")
+    if not isinstance(entries, list):
+        return CityVerification("invalid_shape", error="content_type")
+
+    truncated = len(entries) > limits.max_array_items
+    error = "entry_limit" if truncated else None
+    candidates = matches = 0
+    selected = None
+    for entry in entries[:limits.max_array_items]:
+        if not isinstance(entry, dict) or not isinstance(entry.get("content"), dict):
+            truncated = True
+            error = error or "entry_type"
+            continue
+        content = entry["content"]
+        if "playerName" not in content and "cityLevel" not in content:
+            continue
+        candidates += 1
+        if (not _integer(entry.get("x")) or entry["x"] != reference.x
+                or not _integer(entry.get("y")) or entry["y"] != reference.y
+                or not _integer(content.get("serverId"), minimum=1)
+                or content["serverId"] != reference.server_id
+                or not _integer(content.get("cityLevel"), minimum=1)
+                or content["cityLevel"] != reference.city_level):
+            continue
+        if reference.player_name is not None and (
+                not isinstance(content.get("playerName"), str)
+                or content["playerName"] != reference.player_name):
+            continue
+        matches += 1
+        selected = content
+
+    if truncated:
+        return CityVerification("incomplete", error, True, candidates, matches)
+    if matches != 1:
+        return CityVerification("no_match" if matches == 0 else "ambiguous_match",
+                                candidates=candidates, matching_entries=matches)
+
+    checks = ["outer_x_match", "outer_y_match", "server_id_match", "city_level_match"]
+    if reference.player_name is not None:
+        checks.append("player_name_match")
+    coords = selected.get("coords")
+    if "coords" not in selected:
+        checks.append("footprint_absent")
+    elif not _footprint(coords):
+        checks.append("footprint_invalid")
+    else:
+        contains = any(item["x"] == reference.x and item["y"] == reference.y for item in coords)
+        checks.append("outer_within_footprint" if contains else "outer_outside_footprint")
+    profile = []
+    for field in ("playerId", "id", "unionId", "shieldEnd", "hasShield", "hadFire", "coords"):
+        if field not in selected:
+            kind = "absent"
+        elif field == "playerId" and _integer(selected[field], minimum=1, maximum=(1 << 63) - 1):
+            kind = "positive_integer"
+        elif field == "coords" and _footprint(coords):
+            kind = "xy_array"
+        else:
+            kind = _kind(selected[field])
+        profile.append(f"{field}:{kind}")
+    return CityVerification("unique_match", candidates=candidates, matching_entries=1,
+                            checks=tuple(checks), entity_profile=tuple(profile))

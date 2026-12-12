@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 from ctypes import wintypes
+from dataclasses import asdict
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ import tempfile
 
 from .connections import capture_arguments, find_game_connection, find_game_connections
 from .stream import DiscoveryStream, DiscoveryStreamError, MAX_LINE_BYTES
+from .verification import read_city_reference
 
 
 def parser() -> argparse.ArgumentParser:
@@ -29,6 +31,8 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--expected-local-ip")
     result.add_argument("--expected-local-port", type=int)
     result.add_argument("--expected-remote-ip")
+    result.add_argument("--verify-reference-stdin", action="store_true",
+                        help="Read one private UTF-8 city reference JSON line from stdin; output checks only")
     result.add_argument("--duration", type=int, default=30,
                         help="Seconds, 1..300; 0 means continuous until Ctrl+C")
     return result
@@ -128,7 +132,9 @@ def main(argv: list[str] | None = None, *, _dedicated_host: bool = False) -> int
         command = [str(args.tshark), *capture_arguments(args.interface, connection)]
         if args.duration:
             command.extend(["-a", f"duration:{args.duration}"])
-        stream = DiscoveryStream(connection)
+        reference = read_city_reference(sys.stdin.buffer) if args.verify_reference_stdin else None
+        stream = DiscoveryStream(connection, reference=reference)
+        reference = None
         _job = _create_capture_job()
         with tempfile.TemporaryDirectory(prefix="pns-map-schema-") as config_dir:
             child = subprocess.Popen(
@@ -140,7 +146,8 @@ def main(argv: list[str] | None = None, *, _dedicated_host: bool = False) -> int
                 if child.stdout is None:
                     raise OSError()
                 _emit({"status": "listening", "framing": "candidate_47_byte",
-                       "duration": args.duration, "player_mapping": "unconfirmed"})
+                       "duration": args.duration, "player_mapping": "unconfirmed",
+                       "reference_verification": args.verify_reference_stdin})
                 while True:
                     line = child.stdout.readline(MAX_LINE_BYTES + 2)
                     if not line:
@@ -151,6 +158,9 @@ def main(argv: list[str] | None = None, *, _dedicated_host: bool = False) -> int
                         _emit({"status": "schema", "paths": shape.paths,
                                "truncated": shape.truncated, "flags": shape.flags,
                                "error": shape.error})
+                    for verification in stream.verifications:
+                        _emit({"status": "city_verification",
+                               "verification": asdict(verification)})
                 result = 0 if child.wait(timeout=5) == 0 else 2
             finally:
                 if child.poll() is None:

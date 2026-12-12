@@ -10,6 +10,7 @@ import re
 from .connections import GameConnection
 from .framing import CandidateEnvelopeDecoder, CandidateFramingError
 from .schema import JsonShape, ShapeCatalog, describe_json_body
+from .verification import CityReference, CityVerification, verify_city_body
 
 
 MAX_LINE_BYTES = 150_000
@@ -71,11 +72,16 @@ class DiscoveryStream:
     def __init__(
         self, connection: GameConnection, *, max_pending_bytes: int = 256 * 1024,
         max_segments: int = 128, max_prefix_bytes: int = 4096,
+        reference: CityReference | None = None,
     ) -> None:
         for limit in (max_pending_bytes, max_segments, max_prefix_bytes):
             if type(limit) is not int or limit <= 0:
                 raise ValueError("Stream limits must be positive integers")
         self.connection = connection
+        if reference is not None and not isinstance(reference, CityReference):
+            raise ValueError("Invalid city reference")
+        self._reference_city = reference
+        self.verifications: tuple[CityVerification, ...] = ()
         self.max_pending_bytes = max_pending_bytes
         self.max_segments = max_segments
         self.max_prefix_bytes = max_prefix_bytes
@@ -104,6 +110,8 @@ class DiscoveryStream:
         self._segments.clear()
         self._decoder.reset()
         self._history = b""
+        self._reference_city = None
+        self.verifications = ()
 
     def _fail(self, reason: str) -> None:
         self.close()
@@ -154,6 +162,7 @@ class DiscoveryStream:
         return None
 
     def add_line(self, line: bytes) -> tuple[JsonShape, ...]:
+        self.verifications = ()
         if self.failed:
             raise DiscoveryStreamError("Discovery stream requires restart")
         try:
@@ -202,6 +211,7 @@ class DiscoveryStream:
             self._next = start + boundary
             self._segments[0] = (self._next, joined[boundary:])
         shapes: list[JsonShape] = []
+        verifications: list[CityVerification] = []
         while self._segments and self._segments[0][0] == self._next:
             start, joined = self._segments.pop(0)
             try:
@@ -213,5 +223,9 @@ class DiscoveryStream:
             self._history_start = self._next - len(self._history)
             self.frames += len(bodies)
             for body in bodies:
-                shapes.append(self.catalog.observe(body))
+                shape = self.catalog.observe(body)
+                shapes.append(shape)
+                if self._reference_city is not None and shape.error is None:
+                    verifications.append(verify_city_body(body, self._reference_city))
+        self.verifications = tuple(verifications)
         return tuple(shapes)

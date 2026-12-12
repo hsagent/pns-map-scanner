@@ -79,7 +79,7 @@ class MonitorTests(unittest.TestCase):
                     self.assertEqual(main(argv), 2)
                     spawn.assert_not_called()
 
-    def invoke(self, data, *, code=0, extra=()):
+    def invoke(self, data, *, code=0, extra=(), reference_input=b""):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         executable = Path(temporary.name) / "tshark.exe"
@@ -97,7 +97,8 @@ class MonitorTests(unittest.TestCase):
 
         with patch("pns_map_scanner.monitor.find_game_connection", return_value=CONNECTION):
             with patch("pns_map_scanner.monitor._create_capture_job", return_value=1) as job:
-                with patch("pns_map_scanner.monitor.subprocess.Popen", side_effect=spawn), patch("sys.stdout", output):
+                with patch("pns_map_scanner.monitor.subprocess.Popen", side_effect=spawn), patch("sys.stdout", output), patch("sys.stdin") as input_stream:
+                    input_stream.buffer = BytesIO(reference_input)
                     result = main(["--listen", "--tshark", str(executable), "--interface", INTERFACE, *extra],
                                   _dedicated_host=True)
         job.assert_called_once()
@@ -139,6 +140,21 @@ class MonitorTests(unittest.TestCase):
         self.assertFalse(child.killed)
         self.assertNotIn("-w", commands[0])
         self.assertIn("duration:30", commands[0])
+
+    def test_opt_in_city_verification_never_outputs_reference_values(self):
+        reference = dict(server_id=17, x=123, y=456, city_level=22, player_name="SyntheticSecret")
+        body = json.dumps({"content": [{"x": 123, "y": 456, "content": {
+            "serverId": 17, "cityLevel": 22, "playerName": "SyntheticSecret",
+            "playerId": 987654321}}]}).encode()
+        result, output, _, commands = self.invoke(payload_line(body),
+            extra=("--verify-reference-stdin",), reference_input=json.dumps(reference).encode() + b"\n")
+        self.assertEqual(result, 0)
+        checks = [item["verification"] for item in map(json.loads, output.splitlines())
+                  if item["status"] == "city_verification"]
+        self.assertEqual(checks[0]["status"], "unique_match")
+        for value in ("SyntheticSecret", "987654321"):
+            self.assertNotIn(value, output)
+            self.assertNotIn(value, repr(commands))
 
     def test_bad_line_kills_only_owned_process_and_reports_static_failure(self):
         result, output, child, _ = self.invoke(b"SyntheticSecret\n")

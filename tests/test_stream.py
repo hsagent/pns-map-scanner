@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import unittest
+import json
 
 from pns_map_scanner.connections import GameConnection
 from pns_map_scanner.stream import DiscoveryStream, DiscoveryStreamError, parse_payload_line
+from pns_map_scanner.verification import CityReference
 
 
 def frame(body: bytes) -> bytes:
@@ -23,6 +25,28 @@ def make_stream(**limits):
 
 
 class DiscoveryStreamTests(unittest.TestCase):
+    def test_reference_checks_use_completed_frames_and_release_reference_on_close(self):
+        reference = CityReference(17, 123, 456, 22, "Synthetic City")
+        stream = make_stream(reference=reference)
+        body = json.dumps({"content": [{"x": 123, "y": 456, "content": {
+            "serverId": 17, "cityLevel": 22, "playerName": "Synthetic City"}}]}).encode()
+        data = frame(body)
+        stream.add_line(line(100, data[:60]))
+        self.assertEqual(stream.verifications, ())
+        stream.add_line(line(160, data[60:]))
+        self.assertEqual(stream.verifications[0].status, "unique_match")
+        self.assertNotIn("Synthetic City", repr(stream.verifications))
+        stream.add_line(line(100, data))
+        self.assertEqual(stream.verifications, ())
+        stream.close()
+        self.assertIsNone(stream._reference_city)
+        self.assertEqual(stream.verifications, ())
+
+    def test_default_stream_does_not_run_value_verification(self):
+        stream = make_stream()
+        stream.add_line(line(100, frame(b'{"content":[]}')))
+        self.assertEqual(stream.verifications, ())
+
     def test_integration_split_frames_and_catalog_dedup(self):
         stream = make_stream()
         first = frame(b'{"players":[{"id":1,"x":2}]}')
