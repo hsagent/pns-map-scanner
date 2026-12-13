@@ -74,6 +74,7 @@ class CityCorrespondence:
     matching_entries: int = 0
     region_check: str = "unconfirmed"
     entity_profile: tuple[str, ...] = ()
+    identity_profile: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,8 +175,17 @@ def _entity_profile(content: dict) -> tuple[str, ...]:
     return tuple(profile)
 
 
+def _identity_profile(entry: dict, content: dict) -> tuple[str, ...]:
+    """Reviewed field types in each layer; never an identifier fallback."""
+    return tuple(
+        f"{layer}.{field}:{_kind(mapping[field]) if field in mapping else 'absent'}"
+        for layer, mapping in (("outer", entry), ("inner", content))
+        for field in ("id", "playerId", "userId", "uid", "serverId", "regionId", "kingdomId")
+    )
+
+
 def _correspondence(reference: CityReference, matches: int, selected: dict | None,
-                    truncated: bool) -> CityCorrespondence:
+                    selected_entry: dict | None, truncated: bool) -> CityCorrespondence:
     if reference.player_name is None:
         return CityCorrespondence("not_requested")
     if truncated:
@@ -186,6 +196,7 @@ def _correspondence(reference: CityReference, matches: int, selected: dict | Non
         "unique_name_xy_level", matches,
         _compare_integer(selected, "serverId", reference.server_id, minimum=1),
         _entity_profile(selected),
+        _identity_profile(selected_entry, selected),
     )
 
 
@@ -234,6 +245,7 @@ def _verify_city_body(body: bytes, reference: CityReference) -> tuple[CityVerifi
     selected = None
     named_matches = 0
     named_selected = None
+    named_entry = None
     diagnostic_counts: dict[tuple[str, ...], int] = {}
     for entry in entries[:limits.max_array_items]:
         if not isinstance(entry, dict) or not isinstance(entry.get("content"), dict):
@@ -259,6 +271,7 @@ def _verify_city_body(body: bytes, reference: CityReference) -> tuple[CityVerifi
         if xy_level_match and name_match and reference.player_name is not None:
             named_matches += 1
             named_selected = content
+            named_entry = entry
         if (not xy_level_match or not name_match
                 or not _integer(content.get("serverId"), minimum=1)
                 or content["serverId"] != reference.server_id):
@@ -268,7 +281,7 @@ def _verify_city_body(body: bytes, reference: CityReference) -> tuple[CityVerifi
 
     diagnostics = tuple(CityAnchorDiagnostic(comparisons, count)
                         for comparisons, count in sorted(diagnostic_counts.items()))
-    correspondence = _correspondence(reference, named_matches, named_selected, truncated)
+    correspondence = _correspondence(reference, named_matches, named_selected, named_entry, truncated)
     if truncated:
         return CityVerification("incomplete", error, True, candidates, matches,
                                 anchor_diagnostics=diagnostics, correspondence=correspondence), None
@@ -350,6 +363,8 @@ class CityVerificationSession:
         if verification.status == "invalid_json":
             return self._invalidate("invalid_json")
         if verification.truncated:
+            if self._summary.observations == 0 and self._summary.status == "not_observed":
+                return replace(self._summary, reason="waiting_for_complete_body")
             return self._invalidate("incomplete_body")
         correspondence = verification.correspondence
         if correspondence.status == "ambiguous_match":

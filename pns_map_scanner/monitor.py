@@ -9,9 +9,12 @@ from dataclasses import asdict
 import json
 import os
 from pathlib import Path
+from queue import Empty, Full, Queue
 import subprocess
 import sys
 import tempfile
+from threading import Event, Thread
+from time import monotonic
 
 from .connections import capture_arguments, find_game_connection, find_game_connections
 from .stream import DiscoveryStream, DiscoveryStreamError, MAX_LINE_BYTES
@@ -96,6 +99,75 @@ def _emit(value: dict) -> None:
     print(json.dumps(value, ensure_ascii=True, separators=(",", ":")), flush=True)
 
 
+class _CaptureOutputReader:
+    """Read bounded lines off the main thread so a silent pipe cannot hang it.
+
+    Only this reader closes stdout: closing a BufferedReader from another
+    thread can itself block on its read lock. A stalled daemon reader cannot
+    delay the dedicated host indefinitely; its owned capture job ends when
+    that host exits. The queue retains at most eight bounded lines in RAM.
+    """
+
+    POLL_SECONDS = 0.1
+    JOIN_SECONDS = 1.0
+
+    def __init__(self, source) -> None:
+        self._source = source
+        self._messages: Queue[tuple[str, bytes | None]] = Queue(maxsize=8)
+        self._stop = Event()
+        self._thread = Thread(target=self._run, name="pns-map-capture-output", daemon=True)
+        try:
+            self._thread.start()
+        except RuntimeError:
+            raise OSError("Capture output reader failed to start") from None
+
+    def _send(self, kind: str, line: bytes | None = None) -> None:
+        while not self._stop.is_set():
+            try:
+                self._messages.put((kind, line), timeout=self.POLL_SECONDS)
+                return
+            except Full:
+                continue
+
+    def _run(self) -> None:
+        try:
+            while not self._stop.is_set():
+                line = self._source.readline(MAX_LINE_BYTES + 2)
+                if not isinstance(line, bytes):
+                    self._send("error")
+                    return
+                if not line:
+                    self._send("eof")
+                    return
+                if len(line) > MAX_LINE_BYTES or not line.endswith(b"\n"):
+                    self._send("error")
+                    return
+                self._send("line", line)
+        except Exception:
+            # Never let a reader traceback expose captured bytes or tool errors.
+            self._send("error")
+        finally:
+            try:
+                self._source.close()
+            except Exception:
+                pass
+
+    def read(self, timeout: float) -> tuple[str, bytes | None] | None:
+        try:
+            return self._messages.get(timeout=timeout)
+        except Empty:
+            return None
+
+    def close(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=self.JOIN_SECONDS)
+        while True:
+            try:
+                self._messages.get_nowait()
+            except Empty:
+                break
+
+
 def main(argv: list[str] | None = None, *, _dedicated_host: bool = False) -> int:
     """List flows or listen inside a dedicated python -m host process.
 
@@ -106,6 +178,7 @@ def main(argv: list[str] | None = None, *, _dedicated_host: bool = False) -> int
     child = None
     stream = None
     result = 0
+    stop_reason = "not_started"
     try:
         if args.list_connections:
             connections = find_game_connections(args.port)
@@ -142,17 +215,30 @@ def main(argv: list[str] | None = None, *, _dedicated_host: bool = False) -> int
                 stderr=subprocess.DEVNULL, close_fds=True,
                 env=capture_environment(config_dir), creationflags=subprocess.CREATE_NO_WINDOW,
             )
+            reader = None
             try:
                 if child.stdout is None:
                     raise OSError()
+                deadline = monotonic() + args.duration if args.duration else None
+                reader = _CaptureOutputReader(child.stdout)
                 _emit({"status": "listening", "framing": "candidate_47_byte",
                        "duration": args.duration, "player_mapping": "unconfirmed",
                        "reference_verification": args.verify_reference_stdin})
+                duration_elapsed = False
                 while True:
-                    line = child.stdout.readline(MAX_LINE_BYTES + 2)
-                    if not line:
+                    remaining = deadline - monotonic() if deadline is not None else None
+                    if remaining is not None and remaining <= 0:
+                        duration_elapsed = True
                         break
-                    if len(line) > MAX_LINE_BYTES or not line.endswith(b"\n"):
+                    message = reader.read(min(reader.POLL_SECONDS, remaining)
+                                          if remaining is not None else reader.POLL_SECONDS)
+                    if message is None:
+                        continue
+                    kind, line = message
+                    if kind == "eof":
+                        stop_reason = "eof"
+                        break
+                    if kind != "line" or line is None:
                         raise DiscoveryStreamError("Invalid capture line")
                     for shape in stream.add_line(line):
                         _emit({"status": "schema", "paths": shape.paths,
@@ -161,24 +247,47 @@ def main(argv: list[str] | None = None, *, _dedicated_host: bool = False) -> int
                     for verification in stream.verifications:
                         _emit({"status": "city_verification",
                                "verification": asdict(verification)})
-                result = 0 if child.wait(timeout=5) == 0 else 2
+                if not duration_elapsed:
+                    remaining = deadline - monotonic() if deadline is not None else None
+                    if remaining is not None and remaining <= 0:
+                        duration_elapsed = True
+                    else:
+                        wait_timeout = min(5, remaining) if remaining is not None else 5
+                        try:
+                            result = 0 if child.wait(timeout=wait_timeout) == 0 else 2
+                            if result:
+                                stop_reason = "failed"
+                        except subprocess.TimeoutExpired:
+                            if remaining is None or remaining > 5:
+                                raise
+                            duration_elapsed = True
+                if duration_elapsed:
+                    stop_reason = "duration_elapsed"
+                    _emit({"status": "stopped", "reason": "duration_elapsed"})
+                    result = 0
             finally:
-                if child.poll() is None:
-                    child.kill()
-                    child.wait(timeout=5)
-                if child.stdout is not None:
-                    child.stdout.close()
+                try:
+                    if child.poll() is None:
+                        child.kill()
+                        child.wait(timeout=5)
+                finally:
+                    if reader is not None:
+                        reader.close()
+                    elif child.stdout is not None:
+                        child.stdout.close()
     except KeyboardInterrupt:
+        stop_reason = "interrupted"
         result = 0
     except (OSError, ValueError, subprocess.SubprocessError):
         # Never display raw stderr, command line, captured bytes or exceptions.
         _emit({"status": "failed", "reason": "capture_or_candidate_framing_failed"})
+        stop_reason = "failed"
         result = 2
     finally:
         if stream is not None:
             pending = stream.pending_bytes
             stream.close()
-            _emit({"status": "summary", "records": stream.records,
+            _emit({"status": "summary", "stop_reason": stop_reason, "records": stream.records,
                    "payload_bytes": stream.payload_bytes, "frames": stream.frames,
                    "accepted": stream.catalog.accepted, "rejected": stream.catalog.rejected,
                    "unique_shapes": len(stream.catalog.observations),

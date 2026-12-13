@@ -199,6 +199,74 @@ class CityVerificationSessionTests(unittest.TestCase):
                 self.assertEqual(result.status, "incomplete")
                 self.assertObservation(result.id_observation, "invalidated", 1, "incomplete_body")
 
+    def test_incomplete_before_baseline_waits_without_mutating_summary_or_private_state(self):
+        bodies = [_body(_entry(), item) for item in (None, [], {}, {"content": []})]
+        bodies.append(_body(_entry(), *({"content": {"id": index}} for index in range(64))))
+        for body in bodies:
+            with self.subTest(body_size=len(body)):
+                session = CityVerificationSession(_reference())
+                before = session.summary
+                self.assertObservation(before, "not_observed", 0, "not_observed", "unconfirmed")
+                result = session.verify(body)
+                self.assertEqual(result.status, "incomplete")
+                self.assertTrue(result.truncated)
+                self.assertObservation(result.id_observation, "not_observed", 0,
+                                       "waiting_for_complete_body", "unconfirmed")
+                self.assertEqual(session.summary, before)
+                self.assertIsNone(session._player_id)
+                self.assertEqual(session._digests, set())
+
+    def test_repeated_prebaseline_incomplete_bodies_do_not_use_observation_budget(self):
+        session = CityVerificationSession(_reference())
+        before = session.summary
+        for marker in range(65):
+            result = session.verify(_body(_entry(inner={"playerId": None}), None, marker=marker))
+            self.assertObservation(result.id_observation, "not_observed", 0,
+                                   "waiting_for_complete_body", "unconfirmed")
+            self.assertEqual(session.summary, before)
+            self.assertIsNone(session._player_id)
+            self.assertEqual(session._digests, set())
+        result = session.verify(_body(_entry(), marker=65))
+        self.assertObservation(result.id_observation, "insufficient", 1, "first_observation", "matched")
+
+    def test_prebaseline_incomplete_does_not_set_unconfirmed_context_for_later_complete_body(self):
+        session = CityVerificationSession(_reference())
+        session.verify(_body(_without_region(), None))
+        first = session.verify(_body(_entry(), marker=1))
+        self.assertObservation(first.id_observation, "insufficient", 1, "first_observation", "matched")
+        result = session.verify(_body(_entry(), marker=2))
+        self.assertObservation(result.id_observation, "unchanged", 2, "equal_player_id", "matched")
+
+    def test_truncated_invalid_json_before_baseline_is_terminal(self):
+        bodies = (b'{"content":[],"padding":"' + b"x" * (64 * 1024) + b'"}',
+                  b'{"content":[],"padding":' + b'[' * 33 + b']' * 33 + b'}')
+        for body in bodies:
+            with self.subTest(body_size=len(body)):
+                session = CityVerificationSession(_reference())
+                result = session.verify(body)
+                self.assertEqual(result.status, "invalid_json")
+                self.assertTrue(result.truncated)
+                self.assertObservation(result.id_observation, "invalidated", 0, "invalid_json", "unconfirmed")
+                self.assertEqual(session.summary, result.id_observation)
+
+    def test_invalidated_before_baseline_cannot_recover_through_incomplete_body(self):
+        invalid_bodies = (
+            (b"invalid JSON", "invalid_json"),
+            (_body(_entry(inner={"serverId": 18})), "region_conflict"),
+            (_body(_entry(), _entry()), "ambiguous_correspondence"),
+            (_body(_entry(inner={"playerId": None})), "invalid_player_id"),
+        )
+        for body, reason in invalid_bodies:
+            with self.subTest(reason=reason):
+                session = CityVerificationSession(_reference())
+                invalidated = session.verify(body).id_observation
+                self.assertObservation(invalidated, "invalidated", 0, reason)
+                for later in (_body(_entry(), None), _body(_entry(), marker=1)):
+                    self.assertEqual(session.verify(later).id_observation, invalidated)
+                    self.assertEqual(session.summary, invalidated)
+                    self.assertIsNone(session._player_id)
+                    self.assertEqual(session._digests, set())
+
     def test_invalid_json_types_bounds_and_malformed_input_invalidate(self):
         bodies = (
             b"not JSON", _body(_entry()) + b" trailing",

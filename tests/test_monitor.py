@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from threading import Event
 import unittest
 from unittest.mock import patch
 
@@ -43,6 +44,41 @@ class FakeProcess:
         self.killed = True
 
 
+class StalledOutput:
+    """An in-memory pipe that blocks after its finite initial output."""
+
+    def __init__(self, data: bytes = b""):
+        self._initial = BytesIO(data)
+        self.entered = Event()
+        self.release = Event()
+        self.closed_event = Event()
+        self.closed = False
+
+    def readline(self, limit):
+        line = self._initial.readline(limit)
+        if line:
+            return line
+        self.entered.set()
+        self.release.wait()
+        return b""
+
+    def close(self):
+        self.closed = True
+        self._initial.close()
+        self.release.set()
+        self.closed_event.set()
+
+
+class StalledProcess(FakeProcess):
+    def __init__(self, data: bytes = b""):
+        super().__init__(b"")
+        self.stdout = StalledOutput(data)
+
+    def kill(self):
+        super().kill()
+        self.stdout.release.set()
+
+
 class MonitorTests(unittest.TestCase):
     def test_parser_is_inert_and_requires_explicit_mode(self):
         with patch("pns_map_scanner.monitor.subprocess.Popen") as spawn:
@@ -79,12 +115,13 @@ class MonitorTests(unittest.TestCase):
                     self.assertEqual(main(argv), 2)
                     spawn.assert_not_called()
 
-    def invoke(self, data, *, code=0, extra=(), reference_input=b""):
+    def invoke(self, data, *, code=0, extra=(), reference_input=b"", child=None,
+               expect_stdout_closed=True):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         executable = Path(temporary.name) / "tshark.exe"
         executable.write_bytes(b"synthetic placeholder, never executed")
-        child = FakeProcess(data, code=code)
+        child = child if child is not None else FakeProcess(data, code=code)
         output = StringIO()
         configs = []
         commands = []
@@ -102,7 +139,7 @@ class MonitorTests(unittest.TestCase):
                     result = main(["--listen", "--tshark", str(executable), "--interface", INTERFACE, *extra],
                                   _dedicated_host=True)
         job.assert_called_once()
-        self.assertTrue(child.stdout.closed)
+        self.assertEqual(child.stdout.closed, expect_stdout_closed)
         self.assertTrue(all(not config.exists() for config in configs))
         return result, output.getvalue(), child, commands
 
@@ -161,6 +198,88 @@ class MonitorTests(unittest.TestCase):
         self.assertFalse(child.killed)
         self.assertNotIn("-w", commands[0])
         self.assertIn("duration:30", commands[0])
+        self.assertEqual(messages[-1]["stop_reason"], "eof")
+
+    def test_internal_deadline_stops_silent_capture_and_still_cleans_and_summarizes(self):
+        child = StalledProcess()
+        self.addCleanup(child.stdout.release.set)
+
+        def capture_clock():
+            return 102.0 if child.stdout.entered.is_set() else 100.0
+
+        with patch("pns_map_scanner.monitor.monotonic", side_effect=capture_clock):
+            result, output, child, commands = self.invoke(
+                b"", extra=("--duration", "1"), child=child)
+        self.assertEqual(result, 0)
+        self.assertTrue(child.stdout.entered.is_set())
+        self.assertTrue(child.killed)
+        self.assertTrue(child.finished)
+        messages = list(map(json.loads, output.splitlines()))
+        self.assertEqual([item["status"] for item in messages], ["listening", "stopped", "summary"])
+        self.assertEqual(messages[1], {"status": "stopped", "reason": "duration_elapsed"})
+        self.assertEqual(messages[-1]["stop_reason"], "duration_elapsed")
+        self.assertEqual(messages[-1]["records"], 0)
+        self.assertEqual(messages[-1]["pending_bytes"], 0)
+        self.assertIn("duration:1", commands[0])
+
+    def test_internal_deadline_after_output_preserves_accepted_and_pending_counts(self):
+        from pns_map_scanner.stream import DiscoveryStream
+
+        body = b'{"players":[]}'
+        full = payload_line(body)
+        # A subsequent incomplete envelope remains pending when the pipe stalls.
+        partial = payload_line(body, sequence=100 + 47 + len(body))
+        fields = partial.rstrip(b"\n").split(b"\t")
+        fields[-1] = fields[-1][:20]
+        child = StalledProcess(full + b"\t".join(fields) + b"\n")
+        self.addCleanup(child.stdout.release.set)
+        processed = Event()
+        original_add_line = DiscoveryStream.add_line
+
+        def observe_line(stream, line):
+            result = original_add_line(stream, line)
+            if stream.records == 2:
+                processed.set()
+            return result
+
+        def capture_clock():
+            return 102.0 if processed.is_set() and child.stdout.entered.is_set() else 100.0
+
+        with patch("pns_map_scanner.monitor.monotonic", side_effect=capture_clock), \
+                patch("pns_map_scanner.monitor.DiscoveryStream.add_line", new=observe_line):
+            result, output, child, _ = self.invoke(b"", extra=("--duration", "1"), child=child)
+        self.assertEqual(result, 0)
+        self.assertTrue(child.stdout.entered.is_set())
+        self.assertTrue(child.killed)
+        messages = list(map(json.loads, output.splitlines()))
+        summary = messages[-1]
+        self.assertEqual(summary["status"], "summary")
+        self.assertEqual(summary["stop_reason"], "duration_elapsed")
+        self.assertEqual(summary["accepted"], 1)
+        self.assertEqual(summary["records"], 2)
+        self.assertEqual(summary["pending_bytes"], 10)
+
+    def test_deadline_cleanup_does_not_close_pipe_while_reader_is_still_blocked(self):
+        child = StalledProcess()
+        # Model an inherited pipe writer that outlives the owned TShark process.
+        child.kill = lambda: FakeProcess.kill(child)
+
+        def capture_clock():
+            return 102.0 if child.stdout.entered.is_set() else 100.0
+
+        try:
+            with patch("pns_map_scanner.monitor.monotonic", side_effect=capture_clock), \
+                    patch("pns_map_scanner.monitor._CaptureOutputReader.JOIN_SECONDS", 0.01):
+                result, output, child, _ = self.invoke(
+                    b"", extra=("--duration", "1"), child=child, expect_stdout_closed=False)
+            self.assertEqual(result, 0)
+            self.assertTrue(child.stdout.entered.is_set())
+            self.assertTrue(child.killed)
+            self.assertTrue(child.finished)
+            self.assertEqual(json.loads(output.splitlines()[-1])["stop_reason"], "duration_elapsed")
+        finally:
+            child.stdout.release.set()
+            self.assertTrue(child.stdout.closed_event.wait(timeout=1))
 
     def test_opt_in_city_verification_never_outputs_reference_values(self):
         reference = dict(server_id=17, x=123, y=456, city_level=22, player_name="SyntheticSecret")
@@ -234,6 +353,7 @@ class MonitorTests(unittest.TestCase):
         self.assertTrue(child.killed)
         self.assertNotIn("SyntheticSecret", output)
         self.assertIn('"status":"failed"', output)
+        self.assertEqual(json.loads(output.splitlines()[-1])["stop_reason"], "failed")
 
     def test_capture_tool_failure_returns_nonzero(self):
         result, output, _, _ = self.invoke(b"", code=1)
