@@ -51,12 +51,18 @@
   eof / duration_elapsed / failed / interrupted. Зависшее чтение проверено
   fake process; deadline с нормальным summary подтверждён пятым живым запуском.
 - Прямой монитор карты к GUI/БД и автоматические свайпы пока не подключены.
-  Подготовлен отдельный `client_text` для шести фиксированных TextAsset
-  из локального CAB: CLI закреплён на SHA, все записи проверяются до
-  создания нового вывода, тексты не исполняются. Реальный образец ещё не
-  декодирован: точная команда и pending offline scope в локальном `work/`.
-  Последний набор — 258 тестов, OK, exit 0: 257 выполнены, один symlink
-  test пропущен из-за прав Windows. Не считать это подтверждением handlers.
+  `client_text` декодировал шесть согласованных TextAsset из hash-pinned
+  CAB, exit 0, 77891 байт; тексты не исполнялись и хранятся только в work.
+  Подтверждены client moduleId+cmd dispatch и root sid как enter-time
+  контекст карты; enter очищает MapData перед update, move явно не очищает.
+  Wire Destination и city→ID/регион/merge/delete ещё неизвестны.
+  CityData — заглушка; PlayerData относится к self DTO. Не ослаблять verifier.
+  Подготовлен fixed profile map-data=(MapData,), прежний default map-commands
+  сохраняет шесть имён. Реальный MapData lookup ещё НЕ разрешён/не выполнен;
+  первая точная decode allowance использована, offline scope ready=false.
+  Следующая точная команда и pending scope extension в локальном work.
+  Последний набор — 267 тестов, OK, exit 0: 266 выполнены, один symlink
+  test пропущен из-за прав Windows.
   Не представляйте наблюдение за внешней БД как захват игрового трафика.
 - Не запускайте repository scripts без согласованной точной команды
   и раскрытия побочных эффектов; используйте существующее окружение

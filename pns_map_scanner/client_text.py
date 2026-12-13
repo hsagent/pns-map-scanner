@@ -1,4 +1,4 @@
-"""Read six selected XOR-5d TextAssets as data, without loading client code.
+"""Read fixed selected XOR-5d TextAssets as data, without loading client code.
 
 The CLI is pinned to one reviewed source digest.  The byte decoder and the
 verified-file API are separate so that tests need only synthetic inputs.
@@ -23,6 +23,8 @@ ASSET_NAMES = (
     "CommandCenter", "CityData", "MapCommand", "WorldMapController",
     "WorldmapCommand", "PlayerData",
 )
+MAP_DATA_ASSET_NAMES = ("MapData",)
+PROFILE_NAMES = ("map-commands", "map-data")
 EXPECTED_SOURCE_SHA256 = (
     "f16a5ff5f8ec16a2c9b43e969c14308bdeeef32ad59c4f0530150708daf7cc82"
 )
@@ -59,6 +61,16 @@ class ExtractionCounts:
     decoded_bytes: int
 
 
+def _asset_names_for_profile(profile: str) -> tuple[str, ...]:
+    if type(profile) is not str:
+        raise ClientTextError("invalid_profile")
+    if profile == "map-commands":
+        return ASSET_NAMES
+    if profile == "map-data":
+        return MAP_DATA_ASSET_NAMES
+    raise ClientTextError("invalid_profile")
+
+
 def _unique_name_offset(data: bytes, name: str) -> int:
     key = name.encode("ascii")
     position = 0
@@ -77,13 +89,16 @@ def _unique_name_offset(data: bytes, name: str) -> int:
     return found
 
 
-def decode_textassets(data: bytes) -> tuple[DecodedTextAsset, ...]:
-    """Validate all six records and return inert text bytes in fixed order.
+def decode_textassets(
+    data: bytes, *, profile: str = "map-commands",
+) -> tuple[DecodedTextAsset, ...]:
+    """Validate every record in one fixed profile and return inert text.
 
     Only exact length-prefixed allowlisted names are candidates.  Length
     alignment is absolute from the input start, as in the reviewed format.
     This is a bounded selection reader, not a general Unity asset parser.
     """
+    asset_names = _asset_names_for_profile(profile)
     if type(data) is not bytes:
         raise ClientTextError("invalid_input_type")
     if not data or len(data) > MAX_INPUT_BYTES:
@@ -91,7 +106,7 @@ def decode_textassets(data: bytes) -> tuple[DecodedTextAsset, ...]:
 
     records = []
     total = 0
-    for name in ASSET_NAMES:
+    for name in asset_names:
         name_offset = _unique_name_offset(data, name)
         length_offset = (name_offset + len(name) + 3) & ~3
         if length_offset + 4 > len(data):
@@ -159,6 +174,7 @@ def extract_client_text(
     output_path: str | os.PathLike,
     *,
     expected_sha256: str,
+    profile: str = "map-commands",
 ) -> ExtractionCounts:
     """Read rb-only, verify before parsing, then create one new output dir.
 
@@ -166,6 +182,7 @@ def extract_client_text(
     writes with fixed numeric filenames and never overwrites an existing
     path.  A filesystem failure may leave a partial new output directory.
     """
+    _asset_names_for_profile(profile)
     if type(expected_sha256) is not str or not _SHA256_PATTERN.fullmatch(expected_sha256):
         raise ClientTextError("invalid_expected_sha256")
     source, output = _checked_paths(input_path, output_path)
@@ -181,11 +198,12 @@ def extract_client_text(
     source_hash = hashlib.sha256(data).hexdigest()
     if source_hash != expected_sha256:
         raise ClientTextError("source_hash_mismatch")
-    assets = decode_textassets(data)
+    assets = decode_textassets(data, profile=profile)
 
     filenames = tuple(f"asset{index:02d}.lua.txt" for index in range(len(assets)))
     manifest = {
         "format": "xor5d-selected-textassets-v1",
+        "profile": profile,
         "source": {
             "file_name": source.name,
             "resolved_path": str(source),
@@ -229,15 +247,18 @@ class _StaticArgumentParser(argparse.ArgumentParser):
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = _StaticArgumentParser(description="Read six pinned client TextAssets as inert text.")
+    parser = _StaticArgumentParser(description="Read a fixed profile of pinned client TextAssets as inert text.")
     parser.add_argument("--input", required=True)
     parser.add_argument("--expected-sha256", required=True)
     parser.add_argument("--output", required=True)
+    parser.add_argument("--profile", choices=PROFILE_NAMES, default="map-commands")
     try:
         args = parser.parse_args(argv)
         if args.expected_sha256 != EXPECTED_SOURCE_SHA256:
             raise ClientTextError("unexpected_source_sha256")
-        counts = extract_client_text(args.input, args.output, expected_sha256=args.expected_sha256)
+        counts = extract_client_text(
+            args.input, args.output, expected_sha256=args.expected_sha256, profile=args.profile,
+        )
     except ClientTextError as error:
         sys.stderr.write(f"client_text: {error}\n")
         return 2

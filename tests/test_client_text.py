@@ -54,6 +54,8 @@ class DecodeClientTextTests(unittest.TestCase):
             "CommandCenter", "CityData", "MapCommand", "WorldMapController",
             "WorldmapCommand", "PlayerData",
         ))
+        self.assertEqual(client_text.MAP_DATA_ASSET_NAMES, ("MapData",))
+        self.assertEqual(client_text.PROFILE_NAMES, ("map-commands", "map-data"))
         self.assertEqual(client_text.MAX_INPUT_BYTES, 64 * 1024**2)
         self.assertEqual(client_text.MAX_SCRIPT_BYTES, 2 * 1024**2)
         self.assertEqual(client_text.MAX_TOTAL_DECODED_BYTES, 16 * 1024**2)
@@ -201,6 +203,7 @@ class ExtractClientTextTests(unittest.TestCase):
         source_modes = [call.args[1] for call in opening.call_args_list if call.args[0] == self.source]
         self.assertEqual(source_modes, ["rb"])
         manifest = json.loads((self.output / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["profile"], "map-commands")
         self.assertEqual(manifest["source"], {
             "file_name": self.source.name, "resolved_path": str(self.source.resolve()),
             "sha256": digest(self.data), "size": len(self.data),
@@ -309,6 +312,96 @@ class ExtractClientTextTests(unittest.TestCase):
         self.assertIn(b"synthetic_missing_target", (self.output / "asset05.lua.txt").read_bytes())
 
 
+class MapDataProfileTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.source = self.root / "synthetic.cab"
+        self.output = self.root / "new-output"
+        self.text = (b"local synthetic = require('synthetic_missing_target')\n"
+                     b"os.execute('synthetic forbidden command')\n")
+        self.data, self.records = synthetic_source(names=("MapData",), texts={"MapData": self.text})
+        self.source.write_bytes(self.data)
+
+    def test_single_map_data_has_exact_offsets_hashes_and_inert_text(self):
+        assets = client_text.decode_textassets(self.data, profile="map-data")
+        self.assertEqual(len(assets), 1)
+        asset = assets[0]
+        self.assertEqual(asset.name, "MapData")
+        self.assertEqual((asset.name_offset, asset.script_length_offset,
+                          asset.script_offset, asset.script_size), self.records["MapData"])
+        self.assertEqual(asset.decoded_bytes, self.text)
+        self.assertEqual(asset.decoded_sha256, digest(self.text))
+        encoded = self.data[asset.script_offset:asset.script_offset + asset.script_size]
+        self.assertEqual(asset.encoded_sha256, digest(encoded))
+
+    def test_profiles_select_only_their_fixed_names_and_default_six_is_unchanged(self):
+        names = client_text.ASSET_NAMES + ("MapData",)
+        data, _ = synthetic_source(names=names)
+        self.assertEqual(tuple(asset.name for asset in client_text.decode_textassets(data)),
+                         client_text.ASSET_NAMES)
+        self.assertEqual(tuple(asset.name for asset in client_text.decode_textassets(data, profile="map-data")),
+                         ("MapData",))
+        with self.assertRaisesRegex(client_text.ClientTextError, "^missing_asset$"):
+            client_text.decode_textassets(self.data)
+
+    def test_map_data_extract_writes_one_numeric_file_and_profile_manifest(self):
+        with patch.object(subprocess, "Popen", side_effect=AssertionError("no process")), \
+                patch.object(socket, "socket", side_effect=AssertionError("no network")):
+            counts = client_text.extract_client_text(
+                self.source, self.output, expected_sha256=digest(self.data), profile="map-data",
+            )
+        self.assertEqual(counts.assets_written, 1)
+        self.assertEqual(counts.decoded_bytes, len(self.text))
+        self.assertEqual(sorted(path.name for path in self.output.iterdir()),
+                         ["asset00.lua.txt", "manifest.json"])
+        self.assertEqual((self.output / "asset00.lua.txt").read_bytes(), self.text)
+        manifest = json.loads((self.output / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["profile"], "map-data")
+        self.assertEqual([entry["source_name"] for entry in manifest["assets"]], ["MapData"])
+        self.assertEqual(manifest["assets"][0]["decoded_sha256"], digest(self.text))
+        self.assertEqual(self.source.read_bytes(), self.data)
+
+    def test_missing_or_duplicate_map_data_fails_before_output(self):
+        missing, _ = synthetic_source()
+        samples = [(missing, "missing_asset")]
+        for text in (b"local duplicate = 1", b""):
+            duplicate = bytearray(self.data)
+            _record(duplicate, "MapData", text)
+            samples.append((bytes(duplicate), "ambiguous_asset"))
+        for data, code in samples:
+            with self.subTest(code=code, size=len(data)):
+                self.source.write_bytes(data)
+                with self.assertRaisesRegex(client_text.ClientTextError, "^" + code + "$"):
+                    client_text.extract_client_text(
+                        self.source, self.output, expected_sha256=digest(data), profile="map-data",
+                    )
+                self.assertFalse(self.output.exists())
+
+    def test_invalid_map_data_text_fails_before_output(self):
+        data, _ = synthetic_source(names=("MapData",), texts={"MapData": b"private invalid text"})
+        self.source.write_bytes(data)
+        with self.assertRaisesRegex(client_text.ClientTextError, "^invalid_script_head$"):
+            client_text.extract_client_text(
+                self.source, self.output, expected_sha256=digest(data), profile="map-data",
+            )
+        self.assertFalse(self.output.exists())
+
+    def test_unknown_profiles_fail_before_any_path_or_file_access(self):
+        for profile in ("MapData", "arbitrary-name", "", None, ["MapData"], {"MapData": 1}):
+            with self.subTest(profile=profile), \
+                    patch.object(client_text, "_checked_paths", side_effect=AssertionError("no path access")), \
+                    patch.object(Path, "open", side_effect=AssertionError("no file access")):
+                with self.assertRaisesRegex(client_text.ClientTextError, "^invalid_profile$"):
+                    client_text.extract_client_text(
+                        self.source, self.output, expected_sha256=digest(self.data), profile=profile,
+                    )
+                with self.assertRaisesRegex(client_text.ClientTextError, "^invalid_profile$"):
+                    client_text.decode_textassets(self.data, profile=profile)
+        self.assertFalse(self.output.exists())
+
+
 class ClientTextCliTests(unittest.TestCase):
     def run_main(self, arguments):
         stdout, stderr = io.StringIO(), io.StringIO()
@@ -351,6 +444,38 @@ class ClientTextCliTests(unittest.TestCase):
             })
             self.assertNotIn("private", stdout)
             self.assertNotIn("local", stdout)
+
+    def test_cli_profile_selects_only_map_data_and_records_profile(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source, output = root / "private-source.cab", root / "private-output"
+            text = b"MapData = {}\n"
+            data, _ = synthetic_source(names=("MapData",), texts={"MapData": text})
+            source.write_bytes(data)
+            with patch.object(client_text, "EXPECTED_SOURCE_SHA256", digest(data)):
+                code, stdout, stderr = self.run_main([
+                    "--input", str(source), "--expected-sha256", digest(data),
+                    "--output", str(output), "--profile", "map-data",
+                ])
+            self.assertEqual((code, stderr), (0, ""))
+            self.assertEqual(json.loads(stdout), {"assets_written": 1, "decoded_bytes": len(text)})
+            manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["profile"], "map-data")
+            self.assertEqual([entry["source_name"] for entry in manifest["assets"]], ["MapData"])
+
+    def test_cli_rejects_arbitrary_asset_names_as_profiles_before_read(self):
+        with patch.object(client_text, "extract_client_text", side_effect=AssertionError("no read")):
+            self.assertEqual(self.run_main([
+                "--input", "private-source", "--expected-sha256", client_text.EXPECTED_SOURCE_SHA256,
+                "--output", "private-output", "--profile", "MapData",
+            ]), (2, "", "client_text: invalid_arguments\n"))
+
+    def test_map_data_profile_cannot_override_the_cli_source_pin(self):
+        with patch.object(client_text, "extract_client_text", side_effect=AssertionError("no read")):
+            self.assertEqual(self.run_main([
+                "--input", "private-source", "--expected-sha256", "0" * 64,
+                "--output", "private-output", "--profile", "map-data",
+            ]), (2, "", "client_text: unexpected_source_sha256\n"))
 
     def test_import_has_no_filesystem_process_or_network_side_effects(self):
         with patch.object(Path, "open", side_effect=AssertionError("no file read")), \

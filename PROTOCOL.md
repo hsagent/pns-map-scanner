@@ -143,3 +143,32 @@ message discriminator и связь города с ID/регионом пока
 каталог. 30 synthetic tests вошли в набор из 258: 257 выполнены успешно,
 один symlink test пропущен из-за прав Windows, exit 0. Reader не запускался
 на реальном CAB; нужен отдельный согласованный offline scope.
+
+E-014 — последующий согласованный static decode завершён: guard exit 0,
+точный SHA совпал, извлечены все шесть записей (77 891 байт), decoder exit 0.
+По CommandCenter dispatch определяется парой instruction.moduleId/cmd.
+MapCommand регистрирует Destination.MAP enter1/move2; WorldmapCommand —
+Destination.WORLDMAP assigned enter4/move5. Числовые Destination и wire
+decoder не входят в эти тексты: нельзя объявлять конкретный JSON ответом
+одной команды только по content или одному opcode.
+
+Оба enter-обработчика внутри проверки FlyErrorCode и ожидаемого mapType
+задают контекст MapData через корневые mapType/mapId/sid. Это объясняет
+путь контекста карты в клиенте; не доказывает регион владельца города,
+тип/диапазон sid или его наличие в каждом move. Общий fallback root.sid
+в verifier из этого не следует. Enter очищает MapData и передаёт root
+content в UpdateTileInfoList; move обновляет его без явной очистки.
+Семантика tile keys, merge/delete и неполных полей находится в MapData.
+Отсутствие объекта в ответе не является подтверждённым удалением из БД.
+
+Соседние armys/teams/npcArmys обрабатываются отдельно. CityData — заглушка;
+PlayerData описывает self playerDto и не связывает его ID с city entry.
+Единицы щита и связь города с ID по этим текстам неизвестны. Исходники,
+точные строки, хеши и диаграмма сохранены только в локальном ignored case.
+Прямой импорт и существующие строгие проверки не менялись.
+
+Следующий кандидат — только MapData из того же CAB: его наличие как Lua
+TextAsset ещё не доказано. Fixed profile map-data подготовлен, но реальный
+поиск/чтение требует нового scope extension. Прежний default map-commands
+не изменён. Последняя synthetic проверка: 267 тестов, 266 успешных, один
+symlink skip из-за прав Windows, exit 0; реальные samples в тестах не читались.
