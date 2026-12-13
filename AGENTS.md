@@ -99,9 +99,24 @@
   Это уникальность только в разрешённом статически вычисленном pointer view;
   2356 relocation places остаются unresolved, raw fallback запрещён.
   Дополнительное подтверждение через массив из 66 modules не получено.
-  Следующий шаг — отдельная диагностика точных array predicates, затем
-  чтение выбранных routines при достаточном подтверждении. Тела методов,
-  runtime полнота регистрации и server47 route ещё неизвестны.
+  Отдельная диагностика неизменённых array predicates завершена guard 0 /
+  script 0: три module-pointer refs, 198 стартов, ни одного принятого.
+  66 — проверенная гипотеза по metadata images, не установленное runtime
+  количество и не основание угадывать другое. Bounded dynsym/entrypoint
+  prerequisite завершён guard 0 / script 0: четыре load segments, 2663 symbols
+  с null entry, 291 import-class и 2371 export-class; coverage только dynsym.
+  Basic IDA RPC завершён guard 0 / client 0: два запроса с лимитом 128 дали
+  по одной DCB data line и <no function>, не декодированные инструкции.
+  Target close verified_absent, pending false, worker отсутствует; captured
+  supervisor остановлен Ctrl-C, terminal exit 1, listeners 0. Затем local
+  IDALib decode_insn завершён guard 0 / python 0: два фиксированных окна
+  по 512 байт / 128 инструкций, всего 256; closed_without_save true. Helper
+  прошёл 78 synthetic checks. Линейные окна не задают границы функций
+  или полную семантику, control flow не прослеживался. Review этих окон
+  выявил object stores/calls у candidate ctor; send slice не устанавливает
+  receive-parser или wire layout. Следующий шаг — поиск прямых вызовов
+  candidate ctor для выхода на входящую цепочку. Native identity остаётся
+  candidate-only; decoder и server47 route неизвестны.
   Нового захвата после семи исторических запусков не было.
   Новые outer_element_profile и map_context_profile показывают только типы
   outer.elemId/elemType и root.mapType/mapId/sid для полного unique city

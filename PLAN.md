@@ -27,7 +27,12 @@
 | Native layout v1 и диагностика | v1 остановился на section predicate; отдельная диагностика завершена guard 0 / script 0 | Две array stride annotations против предположения reader; повреждение ELF не доказано |
 | Native layout v2 | Завершено guard 0 / script 0 после review формата | 10 program headers, 25 разрешённых section labels, 29 dynamic records, один module marker; ordinary RELA и PLT RELA |
 | RELA registration mapping | Частичное статическое сопоставление выполнено | Один поддержанный candidate, 16 577 slots / 16 221 nonnull, два выбранных target mapping; 2356 unresolved places; массив 66 modules не подтверждён |
-| Следующий статический шаг | Отдельная диагностика точных predicates массива modules | Затем чтение выбранных routines при достаточном подтверждении; runtime registration и wire offsets неизвестны |
+| Диагностика массива modules | Завершено guard 0 / script 0 с неизменёнными predicates | Три refs, 198 стартов, 0 принятых; 66 — гипотеза metadata images, runtime/replacement count не установлен |
+| Dynsym/entrypoint prerequisite | Завершено guard 0 / script 0 | Четыре load segments, 2663 symbols с null entry, import-class 291 / export-class 2371; только dynsym coverage |
+| Basic IDA RPC | Завершено guard 0 / client 0; отрицательный listing | Два запроса с лимитом 128 дали по одной DCB data line, не инструкции; target/worker закрыты, supervisor остановлен |
+| Local IDALib decode_insn | Завершено guard 0 / python 0; helper прошёл 78 synthetic checks | Два окна по 512 байт / 128 инструкций, всего 256; closed_without_save true; линейные окна не границы функций |
+| Review декодированных окон | Выполнен по существующему отчёту | Candidate ctor содержит object stores/calls; send slice не устанавливает receive-parser или wire layout |
+| Следующий статический шаг | Поиск прямых вызовов candidate ctor для выхода на входящую цепочку | Native identity candidate-only; decoder и server47 route неизвестны |
 | Ручной обход карты с монитором | После JSON | Обновления сохраняются и видны без ручного импорта |
 | Автоматический маршрут | После калибровки | Перемещения в выбранном эмуляторе, остановка и возобновление |
 
@@ -108,8 +113,24 @@ registration mapping дал один поддержанный candidate: 16 577 
 16 221 непустой pointer и два выбранных target mapping. Это частичный
 статический результат: 2356 relocation places остаются unresolved и не
 заменяются raw bytes, дополнительный массив из 66 modules не подтверждён.
-Следующий отдельный diagnostic проверит точные array predicates. Тела
-методов, полнота runtime регистрации и server47 route ещё не установлены.
+Отдельный diagnostic неизменённых array predicates завершён guard 0 /
+script 0: три refs, 198 стартов, 0 принятых. Первые отказы: 86 unmapped
+range, 57 name predicate, 55 unaligned slot. 66 — гипотеза по metadata
+images; другой runtime count из этих отказов не следует. Bounded prerequisite
+завершён guard 0 / script 0: четыре load segments, 2663 dynsym entries с одним
+null, import-class 291 / export-class 2371. Это классификация dynsym, не полный
+обзор бинарника. Basic IDA RPC завершён guard 0 / client 0: оба запроса
+с лимитом 128 вернули <no function> и одну DCB data line вместо инструкций.
+Target close verified_absent, pending false, worker отсутствует. Supervisor
+остановлен Ctrl-C через captured terminal: exit 1, listeners 0. Последующий
+local IDALib decode_insn завершён guard 0 / python 0: два фиксированных окна
+по 512 байт / 128 инструкций, всего 256; closed_without_save true. Helper
+прошёл 78 synthetic checks. Control flow не прослеживался; окна не задают
+границы функций или полную семантику. Review существующих окон выявил
+object stores/calls у candidate ctor; send slice не устанавливает
+receive-parser или wire layout. Следующий шаг — поиск прямых вызовов
+candidate ctor для выхода на входящую цепочку. Decoder и server47 route
+не установлены.
 Live-совместимость, регион города и единицы щита остаются открытыми.
 Строгие проверки, ID-сессия и PlayerStore не менялись.
 

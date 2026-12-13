@@ -203,8 +203,21 @@ labels, 29 dynamic records, один module marker; ordinary RELA и PLT RELA.
 16 577 method slots, 16 221 непустой pointer и два выбранных target mapping.
 Это частичный статический результат: дополнительный массив 66 modules не
 подтверждён, 2356 relocation places unresolved, raw fallback не используется.
-Следующий шаг — отдельная диагностика array predicates. Тела нужных
-методов, runtime регистрация и wire offsets ещё не установлены. Подробности —
+Диагностика неизменённых array predicates завершена guard 0 / script 0:
+три refs, 198 стартов, 0 принятых. 66 остаётся гипотезой по metadata images,
+runtime count не установлен. Bounded prerequisite дал четыре load segments
+и 2663 dynsym entries: import-class 291 / export-class 2371, один null;
+это только dynsym coverage. Basic IDA RPC завершён guard 0 / client 0:
+два запроса с лимитом 128 дали по одной DCB data line и <no function>,
+не инструкции. Target/worker закрыты; supervisor остановлен Ctrl-C,
+terminal exit 1, listeners 0. Затем local IDALib decode_insn завершён
+guard 0 / python 0: два окна по 512 байт / 128 инструкций, всего 256;
+closed_without_save true. Helper прошёл 78 synthetic checks. Это линейные
+окна, не подтверждённые границы функций или полная семантика. Review отчёта
+выявил object stores/calls у candidate ctor; send slice не устанавливает
+receive-parser или wire layout. Следующий шаг — поиск прямых вызовов
+candidate ctor для выхода на входящую цепочку. Runtime регистрация,
+decoder и server47 route ещё не установлены. Подробности —
 [PROTOCOL.md](PROTOCOL.md).
 
 Постоянное разрешение пользователя от 13 декабря 2026 сохраняется для

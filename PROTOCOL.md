@@ -295,10 +295,40 @@ predicates, а 2356 relocation places остаются unresolved. Они отд
 посчитаны и не заменяются raw pointer fallback. Уникальность candidate
 относится только к этому ограниченному resolved view.
 
-Следующий узкий шаг — отдельная диагностика точных predicates массива
-modules. Тела выбранных methods ещё не прочитаны; mapping не устанавливает
-receive-parser, поведение runtime или wire offsets. Связь серверного
-47-байтового заголовка с moduleId/cmd остаётся неподтверждённой.
+Отдельная диагностика неизменённых predicates массива modules завершена
+guard 0 / script 0: три module-pointer refs, 198 стартов, ни одного
+принятого. Первые отказы: 86 unmapped range, 57 name predicate, 55 unaligned
+slot. Это первые препятствия каждого старта, не полный перечень его ошибок.
+66 взято как гипотеза из metadata images; runtime или replacement count
+не установлен. Отказы не доказывают повреждение ELF или отсутствие
+регистрации, candidate mapping остаётся ограниченным статическим результатом.
+
+Bounded dynsym/entrypoint prerequisite завершён guard 0 / script 0: четыре
+load segments, 2663 dynamic-symbol entries, включая один null. Import-class
+содержит 291 named GLOBAL/WEAK undefined entry, export-class — 2371 named
+GLOBAL/WEAK regular-or-ABS entry с DEFAULT/PROTECTED visibility. Coverage
+только dynamic-symbol-table-only; это не полный обзор возможностей бинарника.
+Имена символов и native instructions этим reader не выдавались.
+
+Basic IDA RPC завершён guard 0 / client 0. Два запроса с лимитом 128
+инструкций каждый вернули <no function> и по одной однобайтовой DCB data
+directive. Это не декодированные ARM64 инструкции или семантика методов.
+Autoanalysis, decompile и определения code/functions не выполнялись.
+Target close verified_absent, pending false, worker отсутствует; supervisor
+остановлен Ctrl-C через captured terminal, exit 1, listeners 0.
+
+Последующий local IDALib decode_insn завершён guard 0 / python 0 без
+определения code/functions. Два фиксированных окна по 512 байт полностью
+декодированы: 128 четырёхбайтовых инструкций в каждом, всего 256; статус
+closed_without_save true. Helper прошёл независимый review и 78 synthetic
+checks. Это fixed linear windows: control flow не прослеживался, границы
+функций и полная семантика не установлены.
+
+Review существующего отчёта выявил object stores/calls у candidate ctor.
+Send slice не устанавливает receive-parser или wire layout. Следующий
+шаг — поиск прямых вызовов candidate ctor для выхода на входящую цепочку.
+Native identity остаётся candidate; decoder и связь серверного
+47-байтового заголовка с moduleId/cmd остаются неподтверждёнными.
 
 Последний полный набор — 297 тестов: 296 успешных, один Windows symlink
 skip, OK, exit 0; reader покрыт 54 synthetic tests. Пользовательское
