@@ -10,7 +10,7 @@ import re
 from .connections import GameConnection
 from .framing import CandidateEnvelopeDecoder, CandidateFramingError
 from .schema import JsonShape, ShapeCatalog, describe_json_body
-from .verification import CityReference, CityVerification, verify_city_body
+from .verification import CityReference, CityVerification, CityVerificationSession
 
 
 MAX_LINE_BYTES = 150_000
@@ -77,10 +77,12 @@ class DiscoveryStream:
         for limit in (max_pending_bytes, max_segments, max_prefix_bytes):
             if type(limit) is not int or limit <= 0:
                 raise ValueError("Stream limits must be positive integers")
-        self.connection = connection
+        self._connection = connection
+        self._closed = False
         if reference is not None and not isinstance(reference, CityReference):
             raise ValueError("Invalid city reference")
         self._reference_city = reference
+        self._verification_session = CityVerificationSession(reference) if reference is not None else None
         self.verifications: tuple[CityVerification, ...] = ()
         self.max_pending_bytes = max_pending_bytes
         self.max_segments = max_segments
@@ -98,6 +100,10 @@ class DiscoveryStream:
         self.frames = 0
 
     @property
+    def connection(self) -> GameConnection:
+        return self._connection
+
+    @property
     def synchronized(self) -> bool:
         return self._next is not None
 
@@ -106,10 +112,14 @@ class DiscoveryStream:
         return sum(len(data) for _, data in self._segments) + self._decoder.pending_bytes
 
     def close(self) -> None:
-        """Drop transient bytes; schema-only catalog remains available."""
+        """Stop this stream and drop private state; retain the shape catalog."""
+        self._closed = True
         self._segments.clear()
         self._decoder.reset()
         self._history = b""
+        if self._verification_session is not None:
+            self._verification_session.close()
+            self._verification_session = None
         self._reference_city = None
         self.verifications = ()
 
@@ -165,6 +175,8 @@ class DiscoveryStream:
         self.verifications = ()
         if self.failed:
             raise DiscoveryStreamError("Discovery stream requires restart")
+        if self._closed:
+            raise DiscoveryStreamError("Discovery stream is closed")
         try:
             record = parse_payload_line(line)
         except ValueError:
@@ -225,7 +237,7 @@ class DiscoveryStream:
             for body in bodies:
                 shape = self.catalog.observe(body)
                 shapes.append(shape)
-                if self._reference_city is not None and shape.error is None:
-                    verifications.append(verify_city_body(body, self._reference_city))
+                if self._verification_session is not None:
+                    verifications.append(self._verification_session.verify(body))
         self.verifications = tuple(verifications)
         return tuple(shapes)

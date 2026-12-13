@@ -16,12 +16,12 @@ INTERFACE = r"\Device\NPF_{01234567-89ab-cdef-0123-456789abcdef}"
 CONNECTION = GameConnection("192.0.2.10", 50000, "198.51.100.10", 8013, 1)
 
 
-def payload_line(body: bytes) -> bytes:
+def payload_line(body: bytes, *, sequence: int = 100) -> bytes:
     header = bytearray(47)
     header[:2] = b"\x80 "
     header[4:8] = (len(body) + 39).to_bytes(4, "big")
     header[43:47] = len(body).to_bytes(4, "big")
-    return (f"1\t1.25\t198.51.100.10\t192.0.2.10\t8013\t50000\t100\t"
+    return (f"1\t1.25\t198.51.100.10\t192.0.2.10\t8013\t50000\t{sequence}\t"
             f"{(bytes(header) + body).hex()}\n").encode()
 
 
@@ -200,6 +200,30 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(correspondence["status"], "unique_name_xy_level")
         self.assertEqual(correspondence["region_check"], "absent")
         self.assertIn("playerId:positive_integer", correspondence["entity_profile"])
+        for value in ("SyntheticSecret", "987654321"):
+            self.assertNotIn(value, output)
+            self.assertNotIn(value, repr(commands))
+
+    def test_id_observation_output_contains_only_session_labels_and_counts(self):
+        reference = dict(server_id=17, x=123, y=456, city_level=22, player_name="SyntheticSecret")
+        body = json.dumps({"content": [{"x": 123, "y": 456, "content": {
+            "cityLevel": 22, "playerName": "SyntheticSecret",
+            "playerId": 987654321}}]}).encode()
+        data = (payload_line(body) + payload_line(body, sequence=100 + 47 + len(body))
+                + payload_line(body + b" ", sequence=100 + 2 * (47 + len(body))))
+        result, output, _, commands = self.invoke(data, extra=("--verify-reference-stdin",),
+            reference_input=json.dumps(reference).encode() + b"\n")
+        self.assertEqual(result, 0)
+        observations = [item["verification"]["id_observation"]
+                        for item in map(json.loads, output.splitlines())
+                        if item["status"] == "city_verification"]
+        self.assertEqual([item["status"] for item in observations],
+                         ["insufficient", "insufficient", "unchanged"])
+        self.assertEqual([item["observations"] for item in observations], [1, 1, 2])
+        self.assertEqual(observations[1]["reason"], "duplicate_body")
+        for item in observations:
+            self.assertEqual(set(item), {"status", "observations", "reason", "region_context"})
+            self.assertEqual(item["region_context"], "unconfirmed")
         for value in ("SyntheticSecret", "987654321"):
             self.assertNotIn(value, output)
             self.assertNotIn(value, repr(commands))

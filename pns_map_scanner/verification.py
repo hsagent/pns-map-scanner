@@ -7,7 +7,8 @@ Returned summaries contain static labels and counts only.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from hashlib import sha256
 from typing import BinaryIO
 
 from .schema import ShapeLimits, _load, _too_deep
@@ -76,6 +77,16 @@ class CityCorrespondence:
 
 
 @dataclass(frozen=True, slots=True)
+class CityIdObservation:
+    """Session-local equality in distinct bodies, without identifiers."""
+
+    status: str = "not_requested"
+    observations: int = 0
+    reason: str = "not_requested"
+    region_context: str = "unconfirmed"
+
+
+@dataclass(frozen=True, slots=True)
 class CityVerification:
     status: str
     error: str | None = None
@@ -86,6 +97,7 @@ class CityVerification:
     entity_profile: tuple[str, ...] = ()
     anchor_diagnostics: tuple[CityAnchorDiagnostic, ...] = ()
     correspondence: CityCorrespondence = CityCorrespondence()
+    id_observation: CityIdObservation = CityIdObservation()
 
 
 def _kind(value: object) -> str:
@@ -187,28 +199,34 @@ def verify_city_body(body: bytes, reference: CityReference) -> CityVerification:
     The separate name/XY/level correspondence never supplies a missing region
     or changes the strict result; its profile contains types, not values.
     """
+    return _verify_city_body(body, reference)[0]
+
+
+def _verify_city_body(body: bytes, reference: CityReference) -> tuple[CityVerification, dict | None]:
+    # The selected entry is transient and private to this module. Public callers
+    # receive only CityVerification; the session reuses this same bounded parse.
     if not isinstance(reference, CityReference):
         raise ValueError("A city reference is required")
     limits = ShapeLimits()
     if not isinstance(body, bytes):
-        return CityVerification("invalid_json", error="body_type")
+        return CityVerification("invalid_json", error="body_type"), None
     if len(body) > limits.max_body_bytes:
-        return CityVerification("invalid_json", error="body_limit", truncated=True)
+        return CityVerification("invalid_json", error="body_limit", truncated=True), None
     try:
         text = body.decode("utf-8")
     except UnicodeError:
-        return CityVerification("invalid_json", error="invalid_utf8")
+        return CityVerification("invalid_json", error="invalid_utf8"), None
     if _too_deep(text, limits.max_depth):
-        return CityVerification("invalid_json", error="depth_limit", truncated=True)
+        return CityVerification("invalid_json", error="depth_limit", truncated=True), None
     try:
         root = _load(text)
     except (ValueError, RecursionError):
-        return CityVerification("invalid_json", error="invalid_json")
+        return CityVerification("invalid_json", error="invalid_json"), None
     if not isinstance(root, dict):
-        return CityVerification("invalid_shape", error="root_type")
+        return CityVerification("invalid_shape", error="root_type"), None
     entries = root.get("content")
     if not isinstance(entries, list):
-        return CityVerification("invalid_shape", error="content_type")
+        return CityVerification("invalid_shape", error="content_type"), None
 
     truncated = len(entries) > limits.max_array_items
     error = "entry_limit" if truncated else None
@@ -253,11 +271,12 @@ def verify_city_body(body: bytes, reference: CityReference) -> CityVerification:
     correspondence = _correspondence(reference, named_matches, named_selected, truncated)
     if truncated:
         return CityVerification("incomplete", error, True, candidates, matches,
-                                anchor_diagnostics=diagnostics, correspondence=correspondence)
+                                anchor_diagnostics=diagnostics, correspondence=correspondence), None
     if matches != 1:
         return CityVerification("no_match" if matches == 0 else "ambiguous_match",
                                 candidates=candidates, matching_entries=matches,
-                                anchor_diagnostics=diagnostics, correspondence=correspondence)
+                                anchor_diagnostics=diagnostics, correspondence=correspondence), (
+                                    named_selected if named_matches == 1 else None)
 
     checks = ["outer_x_match", "outer_y_match", "server_id_match", "city_level_match"]
     if reference.player_name is not None:
@@ -272,4 +291,95 @@ def verify_city_body(body: bytes, reference: CityReference) -> CityVerification:
         checks.append("outer_within_footprint" if contains else "outer_outside_footprint")
     return CityVerification("unique_match", candidates=candidates, matching_entries=1,
                             checks=tuple(checks), entity_profile=_entity_profile(selected),
-                            anchor_diagnostics=diagnostics, correspondence=correspondence)
+                            anchor_diagnostics=diagnostics, correspondence=correspondence), (
+                                named_selected if named_matches == 1 else None)
+
+
+class CityVerificationSession:
+    """Bounded private ID comparison for one reference and incoming flow.
+
+    Equal IDs in byte-distinct bodies do not prove independent snapshots,
+    player identity, a missing region, or permission to merge database rows.
+    Digests and the baseline ID stay private in RAM, without history eviction.
+    A new reference or flow requires a new session; close is terminal.
+    """
+
+    __slots__ = ("_reference", "_player_id", "_digests", "_summary", "_closed")
+    MAX_OBSERVATIONS = 64
+
+    def __init__(self, reference: CityReference) -> None:
+        if not isinstance(reference, CityReference):
+            raise ValueError("A city reference is required")
+        self._reference = reference
+        self._player_id: int | None = None
+        self._digests: set[bytes] = set()
+        self._summary = CityIdObservation(
+            "not_observed", reason="not_observed") if reference.player_name is not None else CityIdObservation()
+        self._closed = False
+
+    @property
+    def summary(self) -> CityIdObservation:
+        return self._summary
+
+    def _clear_private(self) -> None:
+        self._player_id = None
+        self._digests.clear()
+
+    def close(self) -> None:
+        self._clear_private()
+        self._reference = None
+        self._closed = True
+        self._summary = CityIdObservation("closed", reason="closed")
+
+    def _invalidate(self, reason: str) -> CityIdObservation:
+        self._clear_private()
+        self._summary = replace(self._summary, status="invalidated", reason=reason)
+        return self._summary
+
+    def verify(self, body: bytes) -> CityVerification:
+        if self._closed:
+            raise ValueError("Verification session is closed")
+        verification, selected = _verify_city_body(body, self._reference)
+        observation = self._observe(body, verification, selected)
+        return replace(verification, id_observation=observation)
+
+    def _observe(self, body: bytes, verification: CityVerification,
+                 selected: dict | None) -> CityIdObservation:
+        if self._reference.player_name is None or self._summary.status == "invalidated":
+            return self._summary
+        if verification.status == "invalid_json":
+            return self._invalidate("invalid_json")
+        if verification.truncated:
+            return self._invalidate("incomplete_body")
+        correspondence = verification.correspondence
+        if correspondence.status == "ambiguous_match":
+            return self._invalidate("ambiguous_correspondence")
+        if correspondence.status != "unique_name_xy_level":
+            return replace(self._summary, reason="not_observed")
+        if correspondence.region_check not in ("match", "absent"):
+            return self._invalidate("region_conflict")
+        player_id = selected.get("playerId") if selected is not None else None
+        if not _integer(player_id, minimum=1, maximum=(1 << 63) - 1):
+            return self._invalidate("invalid_player_id")
+        if self._summary.status == "changed":
+            return self._summary
+        digest = sha256(body).digest()
+        if digest in self._digests:
+            return replace(self._summary, reason="duplicate_body")
+        if len(self._digests) >= self.MAX_OBSERVATIONS:
+            return self._invalidate("observation_limit")
+        self._digests.add(digest)
+        count = self._summary.observations + 1
+        region = ("matched" if correspondence.region_check == "match"
+                  and (count == 1 or self._summary.region_context == "matched")
+                  else "unconfirmed")
+        if count == 1:
+            self._player_id = player_id
+            status, reason = "insufficient", "first_observation"
+        elif player_id == self._player_id:
+            status, reason = "unchanged", "equal_player_id"
+        else:
+            status, reason = "changed", "different_player_id"
+            self._clear_private()
+        self._summary = CityIdObservation(status, count, reason, region)
+        return self._summary

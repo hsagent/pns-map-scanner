@@ -25,6 +25,88 @@ def make_stream(**limits):
 
 
 class DiscoveryStreamTests(unittest.TestCase):
+    def test_connection_cannot_change_and_closed_stream_cannot_resume(self):
+        stream = make_stream()
+        connection = stream.connection
+        with self.assertRaises(AttributeError):
+            stream.connection = GameConnection("192.0.2.10", 50001, "198.51.100.10", 8013, 1)
+        self.assertIs(stream.connection, connection)
+        stream.add_line(line(100, frame(b'{"content":[]}')))
+        accepted = stream.catalog.accepted
+        stream.close()
+        stream.close()
+        with self.assertRaisesRegex(DiscoveryStreamError, "Discovery stream is closed"):
+            stream.add_line(line(200, frame(b'{"content":[]}')))
+        self.assertEqual(stream.catalog.accepted, accepted)
+
+    def test_id_comparison_ignores_transport_and_message_replays(self):
+        stream = make_stream(reference=CityReference(17, 123, 456, 22, "Synthetic City"))
+        body = json.dumps({"content": [{"x": 123, "y": 456, "content": {
+            "cityLevel": 22, "playerName": "Synthetic City", "playerId": 87654321}}]}).encode()
+        first, second = frame(body), frame(body + b" ")
+        stream.add_line(line(100, first))
+        self.assertEqual(stream.verifications[0].id_observation.status, "insufficient")
+        stream.add_line(line(100, first))
+        self.assertEqual(stream.verifications, ())
+        sequence = 100 + len(first)
+        stream.add_line(line(sequence, first))
+        self.assertEqual(stream.verifications[0].id_observation.reason, "duplicate_body")
+        sequence += len(first)
+        stream.add_line(line(sequence, second))
+        self.assertEqual(stream.verifications[0].id_observation.status, "unchanged")
+        self.assertEqual(stream.verifications[0].id_observation.observations, 2)
+        self.assertEqual(stream.verifications[0].id_observation.region_context, "unconfirmed")
+        stream.add_line(line(sequence + len(second), first))
+        self.assertEqual(stream.verifications[0].id_observation.observations, 2)
+        self.assertEqual(stream.verifications[0].id_observation.reason, "duplicate_body")
+        stream.close()
+
+    def test_invalid_json_after_sync_invalidates_comparison_without_recovery(self):
+        stream = make_stream(reference=CityReference(17, 123, 456, 22, "Synthetic City"))
+        body = json.dumps({"content": [{"x": 123, "y": 456, "content": {
+            "serverId": 17, "cityLevel": 22,
+            "playerName": "Synthetic City", "playerId": 87654321}}]}).encode()
+        first, invalid = frame(body), frame(b"{invalid")
+        stream.add_line(line(100, first))
+        stream.add_line(line(100 + len(first), invalid))
+        result = stream.verifications[0]
+        self.assertEqual(result.status, "invalid_json")
+        self.assertEqual(result.id_observation.status, "invalidated")
+        self.assertEqual(result.id_observation.reason, "invalid_json")
+        stream.add_line(line(100 + len(first) + len(invalid), first))
+        self.assertEqual(stream.verifications[0].id_observation, result.id_observation)
+        stream.close()
+
+    def test_close_and_flow_failure_release_session_and_anchors(self):
+        for fail in (False, True):
+            with self.subTest(fail=fail):
+                reference = CityReference(17, 123, 456, 22, "Synthetic City")
+                stream = make_stream(reference=reference)
+                session = stream._verification_session
+                body = json.dumps({"content": [{"x": 123, "y": 456, "content": {
+                    "cityLevel": 22, "playerName": "Synthetic City",
+                    "playerId": 87654321}}]}).encode()
+                stream.add_line(line(100, frame(body)))
+                self.assertEqual(session.summary.observations, 1)
+                self.assertTrue(session._digests)
+                if fail:
+                    with self.assertRaises(DiscoveryStreamError):
+                        stream.add_line(line(200, b"x", source="198.51.100.11"))
+                else:
+                    stream.close()
+                self.assertIsNone(stream._verification_session)
+                self.assertIsNone(stream._reference_city)
+                self.assertEqual(stream.verifications, ())
+                self.assertIsNone(session._player_id)
+                self.assertIsNone(session._reference)
+                self.assertEqual(session._digests, set())
+                with self.assertRaisesRegex(ValueError, "Verification session is closed"):
+                    session.verify(body)
+                replacement = make_stream(reference=reference)
+                replacement.add_line(line(100, frame(body)))
+                self.assertEqual(replacement.verifications[0].id_observation.status, "insufficient")
+                replacement.close()
+
     def test_reference_checks_use_completed_frames_and_release_reference_on_close(self):
         reference = CityReference(17, 123, 456, 22, "Synthetic City")
         stream = make_stream(reference=reference)
