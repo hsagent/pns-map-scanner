@@ -45,7 +45,8 @@
 | Два bounded окна `SocketByte` | Выполнен guard 0 / helper exit 0 | `ArrayReverse`: 31/31 инструкций; `GetData`: 61/61; вместе 92. Полные линейные окна не доказывают границы функций или семантику |
 | Вызовы `BL` внутри `GetData` | Выполнен guard 0 / helper exit 0; независимая сверка пройдена | 10 site tuple, 8 уникальных целей; один exact static candidate `SocketByte.get_tempByte`, семь no-match только в выбранной таблице; E-030 |
 | Review caller/helper и raw words | Завершён по четырём существующим JSON, независимая сверка пройдена | Побайтовый обмен, signed GT bounds и шаги cursor 4/8/1; условная сумма 39. В старом caller нет raw words; E-031 |
-| Следующий статический шаг | Подготовить узкое восполнение недостающих условий framing | Raw words только уже известного pre-copy участка ParseResponse; затем отдельно доказать длину scratch buffer и преобразование чисел. До этого route extraction не внедрять |
+| Четыре framing conditions | Завершено guard 0 / helper 0, после независимого review и 80 synthetic checks | 16 байт анализа, один JSON 1303 байта; LT/EQ/LT/LT с точными targets. Гипотеза 8+39=47 поддержана, E-032 |
+| Следующий статический шаг | Доказать scratch length, numeric conversion и copy contract | Framing path уточнён; endian и live-совместимость не доказаны. После них сопоставить candidate47; до этого route extraction не внедрять |
 | Ручной обход карты с монитором | После JSON | Обновления сохраняются и видны без ручного импорта |
 | Автоматический маршрут | После калибровки | Перемещения в выбранном эмуляторе, остановка и возобновление |
 

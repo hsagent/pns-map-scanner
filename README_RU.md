@@ -262,11 +262,14 @@ scope. Все семь исторических capture-разрешений и�
 сохранён локально в E-030. Review существующих отчётов завершён в E-031:
 подтверждены byte accesses, signed GT bounds и шаги cursor 4/8/1. Цепочка
 вызовов условно продвигает внутренний буфер на 39 байт; это ещё не wire layout.
-В старом caller-отчёте нет raw words, поэтому его branch conditions остаются
-неуточнёнными. Проверка четырёх JSON, 12 branches, пяти byte accesses и
-10 caller calls прошла с exit 0, без чтения ELF или нового decode. Следующий
-шаг — узко восполнить framing conditions, затем доказать длину scratch buffer
-и числовое преобразование. ABI, endian и wire offsets пока не установлены.
+В старом caller-отчёте нет raw words, поэтому сам он не уточняет
+branch conditions. Проверка четырёх JSON, 12 branches, пяти byte accesses и
+10 caller calls прошла с exit 0, без чтения ELF или нового decode. Затем
+отдельно восполнены четыре framing conditions: LT/EQ/LT/LT, guard 0 /
+helper 0; 16 байт анализа из hash-pinned ELF, без нового disassembly.
+Гипотеза 8+39=47 поддержана; следующий шаг — доказать длину scratch buffer,
+числовое преобразование и copy contract. ABI, endian и wire offsets
+пока не установлены; приложение ещё не извлекает route из этих наблюдений.
 
 ## Проверка
 
