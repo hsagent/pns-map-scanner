@@ -614,3 +614,24 @@ fall-through entry и не доказывают принадлежность т�
 macro after=false, closed_without_save=true. Следующая цель 20415096
 и conversion/copy prefixes требуют отдельного scope; автоматического
 чтения перехода при этом запуске не было.
+
+В E-035 завершён сгруппированный разбор пяти искусственных prefixes:
+736 байт / 184 позиции после 10 synthetic tests, guard 0 / helper 0.
+Все окна fully=true/failure=null; macros after=false, закрытие без сохранения.
+Отчёт 107891 байт, SHA-256
+`096569d1651f2a5d3110ef5cc480fb9353a8712522d8d52e39144a52b71f983f`.
+
+На допустимом пути ReadInt conversion выполняет 32-битный LDR по
+`R+32+SXTW(index)`. Boolean conversion читает один байт по такому же
+адресу и формирует результат по условию nonzero; RET за пределом её окна.
+Double entry вызывает 40403940, затем FMOV D0,X0 и RET; следующие
+линейные позиции не являются fall-through entry. Allocation prefix
+использует forwarded count в арифметике размера, но join/length-store
+и return ещё не видны. Copy entry передаёт исходные аргументы в
+19963340; видимые проверки и return не доказывают byte-preserving copy.
+
+Эти результаты уточняют операции на успешных путях, но не устанавливают
+полную длину/тип cached buffer, конечный double load, copy contract
+или соответствие текущему wire. Новые зависимости автоматически не
+читались. Интеграция route/GUI/PlayerStore остаётся следующим этапом
+после завершения этих проверок и отдельной сверки с текущим потоком.
