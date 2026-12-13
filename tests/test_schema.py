@@ -15,6 +15,18 @@ def describe(value, **limits):
 
 
 class JsonShapeTests(unittest.TestCase):
+    def test_reviewed_map_element_and_context_labels_retain_only_paths_and_types(self):
+        result = describe({"mapType": 1122334455, "mapId": "SyntheticPrivateMap", "sid": None,
+                           "content": [{"elemId": 9988776655, "elemType": True,
+                                        "UnreviewedSyntheticMapKey": "SyntheticPrivateValue"}]})
+        for label in ("$.mapType:number", "$.mapId:string", "$.sid:null",
+                      "$.content[].elemId:number", "$.content[].elemType:boolean",
+                      "$.content[].{*}:string"):
+            self.assertIn(label, result.paths)
+        for private in ("1122334455", "SyntheticPrivateMap", "9988776655",
+                        "UnreviewedSyntheticMapKey", "SyntheticPrivateValue"):
+            self.assertNotIn(private, repr(result))
+
     def test_map_labels_are_visible_but_values_and_player_mapping_are_not_retained(self):
         result = describe({"user": {"account": {"players": [{
             "id": 987654321, "name": "Synthetic Player 🌍", "shieldEnd": 123456,

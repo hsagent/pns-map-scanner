@@ -55,13 +55,22 @@
   CAB, exit 0, 77891 байт; тексты не исполнялись и хранятся только в work.
   Подтверждены client moduleId+cmd dispatch и root sid как enter-time
   контекст карты; enter очищает MapData перед update, move явно не очищает.
-  Wire Destination и city→ID/регион/merge/delete ещё неизвестны.
   CityData — заглушка; PlayerData относится к self DTO. Не ослаблять verifier.
-  Подготовлен fixed profile map-data=(MapData,), прежний default map-commands
-  сохраняет шесть имён. Реальный MapData lookup ещё НЕ разрешён/не выполнен;
-  первая точная decode allowance использована, offline scope ready=false.
-  Следующая точная команда и pending scope extension в локальном work.
-  Последний набор — 267 тестов, OK, exit 0: 266 выполнены, один symlink
+  Отдельно разрешённый MapData декодирован: 1 TextAsset, 23287 байт, exit0.
+  Для CASTLE клиент сравнивает внешний elemId с playerId; числовой CASTLE
+  ещё неизвестен, elemId других типов не является общим ID игрока.
+  MapData обновляет только переданные DTO; ключи — координатные, content.coords
+  задаёт footprint одного DTO. Explicit delete сверяет elemId и elemType;
+  eviction/omission не удаляют игроков из БД. overTime — локальный счётчик.
+  Wire Destination, live-совместимость, регион города и единицы щита неизвестны.
+  Обе decode allowance использованы, offline scope ready=false. Подготовлен
+  fixed map-config=(MapConfig,); прежние map-commands/map-data сохранены.
+  Реальный MapConfig lookup не выполнен/не разрешён; точная команда в work.
+  Новые outer_element_profile и map_context_profile показывают только типы
+  outer.elemId/elemType и root.mapType/mapId/sid для полного unique city
+  correspondence. Старый identity14 сохранён; ID/регион не подставляются.
+  Пока проверено синтетически; новый живой запуск не выполнялся.
+  Последний набор — 288 тестов, OK, exit 0: 287 выполнены, один symlink
   test пропущен из-за прав Windows.
   Не представляйте наблюдение за внешней БД как захват игрового трафика.
 - Не запускайте repository scripts без согласованной точной команды

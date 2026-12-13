@@ -15,6 +15,8 @@ from .schema import ShapeLimits, _load, _too_deep
 
 
 _IDENTITY_FIELDS = ("id", "playerId", "userId", "uid", "serverId", "regionId", "kingdomId")
+_OUTER_ELEMENT_FIELDS = ("elemId", "elemType")
+_MAP_CONTEXT_FIELDS = ("mapType", "mapId", "sid")
 
 
 def _integer(value: object, *, minimum: int = 0, maximum: int = (1 << 31) - 1) -> bool:
@@ -78,6 +80,8 @@ class CityCorrespondence:
     region_check: str = "unconfirmed"
     entity_profile: tuple[str, ...] = ()
     identity_profile: tuple[str, ...] = ()
+    outer_element_profile: tuple[str, ...] = ()
+    map_context_profile: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -203,6 +207,18 @@ def _identity_profile(entry: dict, content: dict) -> tuple[str, ...]:
     )
 
 
+def _outer_element_profile(entry: dict) -> tuple[str, ...]:
+    """Outer map-element types only; elemId is never a player-ID fallback."""
+    return tuple(f"outer.{field}:{_kind(entry[field]) if field in entry else 'absent'}"
+                 for field in _OUTER_ELEMENT_FIELDS)
+
+
+def _map_context_profile(root: dict) -> tuple[str, ...]:
+    """Root map-context types only; no root value supplies city region."""
+    return tuple(f"root.{field}:{_kind(root[field]) if field in root else 'absent'}"
+                 for field in _MAP_CONTEXT_FIELDS)
+
+
 def _flat_sibling_correspondence(root: dict, reference: CityReference,
                                  limits: ShapeLimits) -> FlatSiblingCorrespondence:
     """Inspect direct root arrays within shared budgets, without recursion.
@@ -243,7 +259,7 @@ def _flat_sibling_correspondence(root: dict, reference: CityReference,
 
 
 def _correspondence(reference: CityReference, matches: int, selected: dict | None,
-                    selected_entry: dict | None, truncated: bool) -> CityCorrespondence:
+                    selected_entry: dict | None, truncated: bool, root: dict) -> CityCorrespondence:
     if reference.player_name is None:
         return CityCorrespondence("not_requested")
     if truncated:
@@ -255,6 +271,8 @@ def _correspondence(reference: CityReference, matches: int, selected: dict | Non
         _compare_integer(selected, "serverId", reference.server_id, minimum=1),
         _entity_profile(selected),
         _identity_profile(selected_entry, selected),
+        _outer_element_profile(selected_entry),
+        _map_context_profile(root),
     )
 
 
@@ -266,7 +284,9 @@ def verify_city_body(body: bytes, reference: CityReference) -> CityVerification:
     remain ambiguous. Any skipped malformed entry or item limit prevents a
     unique-match claim. A match says nothing about shield units or ID stability.
     The separate name/XY/level correspondence never supplies a missing region
-    or changes the strict result; its profile contains types, not values.
+    or changes the strict result; its profiles contain types, not values.
+    Outer element and root map-context types are separate diagnostics and
+    never replace the selected content's playerId or serverId.
     The weaker direct sibling-array diagnostic is independent of both city
     results and never supplies identifiers to their private ID session.
     """
@@ -349,7 +369,7 @@ def _verify_city_entries(root: dict, reference: CityReference,
 
     diagnostics = tuple(CityAnchorDiagnostic(comparisons, count)
                         for comparisons, count in sorted(diagnostic_counts.items()))
-    correspondence = _correspondence(reference, named_matches, named_selected, named_entry, truncated)
+    correspondence = _correspondence(reference, named_matches, named_selected, named_entry, truncated, root)
     if truncated:
         return CityVerification("incomplete", error, True, candidates, matches,
                                 anchor_diagnostics=diagnostics, correspondence=correspondence), None

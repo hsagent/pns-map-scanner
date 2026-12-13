@@ -24,7 +24,8 @@ ASSET_NAMES = (
     "WorldmapCommand", "PlayerData",
 )
 MAP_DATA_ASSET_NAMES = ("MapData",)
-PROFILE_NAMES = ("map-commands", "map-data")
+MAP_CONFIG_ASSET_NAMES = ("MapConfig",)
+PROFILE_NAMES = ("map-commands", "map-data", "map-config")
 EXPECTED_SOURCE_SHA256 = (
     "f16a5ff5f8ec16a2c9b43e969c14308bdeeef32ad59c4f0530150708daf7cc82"
 )
@@ -68,6 +69,8 @@ def _asset_names_for_profile(profile: str) -> tuple[str, ...]:
         return ASSET_NAMES
     if profile == "map-data":
         return MAP_DATA_ASSET_NAMES
+    if profile == "map-config":
+        return MAP_CONFIG_ASSET_NAMES
     raise ClientTextError("invalid_profile")
 
 

@@ -323,6 +323,32 @@ class MonitorTests(unittest.TestCase):
             self.assertNotIn(value, output)
             self.assertNotIn(value, repr(commands))
 
+    def test_map_profiles_stdout_has_only_types_and_cannot_supply_city_identity_or_region(self):
+        reference = dict(server_id=17, x=123, y=456, city_level=22, player_name="SyntheticMapSecret")
+        body = json.dumps({
+            "mapType": 1122334455, "mapId": "SyntheticMapContextSecret", "sid": 17,
+            "content": [{"x": 123, "y": 456, "elemId": 987654321, "elemType": 2,
+                         "content": {"cityLevel": 22, "playerName": "SyntheticMapSecret"}}],
+        }).encode()
+        result, output, _, commands = self.invoke(payload_line(body),
+            extra=("--verify-reference-stdin",), reference_input=json.dumps(reference).encode() + b"\n")
+        self.assertEqual(result, 0)
+        verification = next(item["verification"] for item in map(json.loads, output.splitlines())
+                            if item["status"] == "city_verification")
+        self.assertEqual(verification["status"], "no_match")
+        correspondence = verification["correspondence"]
+        self.assertEqual(correspondence["region_check"], "absent")
+        self.assertEqual(correspondence["outer_element_profile"],
+                         ["outer.elemId:number", "outer.elemType:number"])
+        self.assertEqual(correspondence["map_context_profile"],
+                         ["root.mapType:number", "root.mapId:string", "root.sid:number"])
+        self.assertEqual(len(correspondence["identity_profile"]), 14)
+        self.assertEqual(verification["id_observation"]["reason"], "invalid_player_id")
+        self.assertEqual(verification["id_observation"]["observations"], 0)
+        for private in ("SyntheticMapSecret", "SyntheticMapContextSecret", "1122334455", "987654321"):
+            self.assertNotIn(private, output)
+            self.assertNotIn(private, repr(commands))
+
     def test_flat_sibling_output_is_private_and_cannot_supply_missing_city_id(self):
         reference = dict(server_id=17, x=123, y=456, city_level=22,
                          player_name="SyntheticFlatSecret")
