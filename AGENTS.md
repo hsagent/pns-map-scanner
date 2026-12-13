@@ -25,14 +25,18 @@
   без изменения baseline; после него неполная структура terminal.
   identity_profile показывает только типы семи полей отдельно во внешнем
   entry и его content, без подстановки ID/региона. Пока synthetic-only.
-  Все четыре разрешения на capture использованы; новый
+  Пятый захват штатно завершился по внутреннему deadline: 23 JSON,
+  exit 0, duration_elapsed, pending 0; watchdog не сработал. Городских
+  content[] не было, identity_profile вживую пока не получен. Пользователь
+  подтвердил, что карта была неподвижна; это вероятное объяснение, не факт причины.
+  Все пять разрешений на capture использованы; новый
   живой запуск требует отдельного scope.
   Listener запускается отдельным `python -m pns_map_scanner.monitor`, не
   вызовом `main()` из GUI: Windows Job принадлежит только процессу monitor.
   У monitor собственный monotonic deadline и bounded reader queue;
   stdout закрывает только reader. Summary содержит stop_reason:
-  eof / duration_elapsed / failed / interrupted. Deadline и зависшее
-  чтение проверены fake process; новой живой проверки ещё не было.
+  eof / duration_elapsed / failed / interrupted. Зависшее чтение проверено
+  fake process; deadline с нормальным summary подтверждён пятым живым запуском.
 - Прямой монитор карты к GUI/БД и автоматические свайпы пока не подключены.
   Не представляйте наблюдение за внешней БД как захват игрового трафика.
 - Не запускайте repository scripts без согласованной точной команды
