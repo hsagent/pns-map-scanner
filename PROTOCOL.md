@@ -399,8 +399,9 @@ lookup — exit 0; создан локальный ignored JSON размером
 
 В пределах выбранной статической module candidate таблицы `27968888` имеет
 один pointer candidate для `GameFrameWork.JuFeng.SocketByte.GetData`
-(metadata token `0x06003C66`, один параметр); `27968340` — один candidate
-для `SocketByte.ArrayReverse` (token `0x06003C62`, три параметра). Обе
+(metadata token `100679558` / `0x06003F86`, три параметра `pos/len/isString`);
+`27968340` — один candidate для `SocketByte.ArrayReverse`
+(token `100679554` / `0x06003F82`, один параметр `bytes`). Обе
 идентичности — static candidates: optional module-array corroboration
 остаётся false, значит runtime registration не установлена. Metadata return
 types остаются unresolved runtimeTypeIndex, а не resolved CLR type names.
@@ -411,6 +412,126 @@ types остаются unresolved runtimeTypeIndex, а не resolved CLR type na
 ближайшие указатели и raw relocation fallback не проверялись. Pointer brackets
 для двух найденных кандидатов равны 124 и 244 байтам и служат только
 exclusive read limits, не границами функций. Следующий предложенный шаг —
-fixed-window IDALib decode только этих двух кандидатов после отдельного
-helper review и scope guard. До анализа тела имена `GetData` и `ArrayReverse`
-не доказывают поведение, endian, ABI или wire layout.
+fixed-window IDALib decode только этих двух кандидатов. Этот decode выполнен и
+описан ниже; имена по-прежнему не доказывают поведение, endian, ABI или wire layout.
+
+## Bounded `SocketByte` candidate windows — 13 декабря 2026
+
+После отдельного helper review и scope guard выполнен decode только двух
+ранее точно сопоставленных read brackets. Закреплённый `decode.json` имеет
+размер 53 773 байта и SHA-256
+`5618d976c93654926541bd169093bb9dbc530848d6a94c92bc94ead76f5cf96c`;
+`status.json` — 267 байт, SHA-256
+`53f50cf7f2bedcdfe68f931f99f2851d0f004a7d771b9bbe578a9c03ec2d5ed4`.
+`SocketByte.ArrayReverse` (VA 27968340, file offset 27951956, 124 bytes)
+декодирован как 31/31, `SocketByte.GetData` (VA 27968888, file offset
+27952504, 244 bytes) — 61/61. Макросы database: before/setter/after
+true/true/false; база закрыта без сохранения. Состав выходов и границы
+действия приведены в [E-029](work/map-client-text-20261213/evidence/E-029.md).
+
+В фиксированном окне `GetData` зафиксировано 10 прямых `BL` site и 8
+уникальных target VA: `20407204`, `20407224`, `20407368`, `20407496`,
+`20407788`, `27968068`, `41058468`, `41100592`. Отдельный bounded lookup
+для точного pointer equality только в выбранной статической module candidate
+таблице завершён и описан ниже; тела целей не читались. Декодирование линейное: flow не
+прослеживался, bracket — не граница функции. Эти данные не устанавливают
+runtime registration, ABI, endian, parser, серверный header или wire offsets.
+
+## Exact identities for `GetData` calls — 13 декабря 2026
+
+Независимо проверенный helper сначала сверил закреплённый decode-отчёт
+и все десять BL site tuple, затем выполнил поиск только восьми точных
+адресов в выбранной таблице. Guard и helper завершились с exit 0.
+Результат: один локальный JSON, 5123 байта, SHA-256
+`51736ead5441ff2b1aa360b2aef5f93e56c498267173c6b1a37fb0e5edb95813`.
+Независимый review подтвердил счётчики и хеш.
+
+VA `27968068`, file offset `27951684`, slot `16250` соответствует одному
+точному static candidate `GameFrameWork.JuFeng.SocketByte.get_tempByte`: token
+`100679547` / `0x06003F7B`, ноль явных параметров. Return runtimeTypeIndex
+`7536` остаётся unresolved. Остальные семь адресов не имеют exact pointer
+только в этой выбранной таблице; другие модули или тела не проверялись.
+`registered_module_array_confirmed=false`; это не runtime proof. Предел
+следующего указателя в 104 байта не является границей функции. Подробности и
+точные команды — [E-030](work/map-client-text-20261213/evidence/E-030.md).
+
+При сверке исправлены прежние ошибки записи hex tokens и количества
+параметров `GetData`/`ArrayReverse`; исходные JSON не менялись. Review
+сохранённых ParseResponse/reader/GetData/ArrayReverse инструкций выполнен
+и описан ниже. Формат server47, порядок байтов и контракт импорта городов
+остаются открытыми.
+
+## Review сохранённых инструкций — 13 декабря 2026
+
+Сверены только существующие JSON caller, пяти reader/helper окон, двух
+окон `GetData`/`ArrayReverse` и exact identities `GetData`. Хеши и размеры
+закреплены в [E-031](work/map-client-text-20261213/evidence/E-031.md).
+Два независимых review согласуются с отдельной локальной проверкой:
+guard 0 / verifier 0; четыре отчёта, пять byte accesses, 12 conditional
+branches, четыре cursor updates и 10 caller calls. ELF, metadata, игра,
+трафик и базы не читались; новых инструкций не декодировали.
+
+Согласованная цепочка обращений поддерживает обозначения object `+32`
+как candidate cursor и `+40` как candidate bound. По raw words установлено:
+
+| Candidate reader | Шаг / запись cursor | Bounds branch VA / raw word | Условие / target VA |
+| --- | --- | --- | --- |
+| ReadInt | +4 / 27969544 | 27969508 / `5400026C` | signed `B.GT` / 27969584 |
+| ReadDouble | +8 / 27969896 | 27969860 / `5400026C` | signed `B.GT` / 27969936 |
+| ReadByte | +1 / 27970068 | 27970036 / `5400018C` | signed `B.GT` / 27970084 |
+| ReadBoolean | +1 / 27970220 | 27970184 / `5400018C` | signed `B.GT` / 27970232 |
+
+Сравнивается 32-битная сумма cursor+step с `+40`; signed GT не доказывает
+проверку отрицательных значений или переполнения. `ReadByte` дополнительно
+имеет unsigned `B.HS` в 27970056 (`54000342`) после сравнения индекса
+с длиной массива. В 27970020 слово `B9802008` задаёт `LDRSW`: чтение
+четырёх байт с расширением знака в X8. В 27970064 `39408108` — `LDRB`,
+один байт. Ширина X/W регистра сама по себе не определяет memory width.
+
+В `ArrayReverse` слова `39407D8D`, `3940816E`, `3900816D`, `39007D8E`
+при VA 27968416/420/436/440 задают соответственно `LDRB W13,[X12,#31]`,
+`LDRB W14,[X11,#32]`, `STRB W13,[X11,#32]`, `STRB W14,[X12,#31]`.
+Это побайтовый обмен противоположных элементов; loop использует длину
+возвращённого массива. В `GetData` signed `B.GT` после `len` против 9
+(27968968 / `540000AC`) и проверка младшего бита saved W3 отделяют
+путь к `get_tempByte` от другой, unresolved цели. Длина scratch buffer
+этим не установлена. `ReadInt`/`ReadDouble` передают conversion tails
+`returnedArray.length−4/−8`, а не доказанный нулевой offset. Поэтому
+reversal не устанавливает endian или разворот ровно requestedLen байт.
+
+После сброса candidate cursor в 27978628 внутри `ParseResponse` подряд
+идут ReadInt×4, ReadByte×2, ReadDouble×2, ReadBoolean и ReadInt: BL sites
+27978656/664/676/696, 27978716/728, 27978740/752, 27978764 и 27978776.
+Между ними нет caller jump. Если все helpers вернутся по наблюдаемому
+успешному пути без скрытого изменения состояния, сумма шагов равна
+`4×4 + 2×1 + 2×8 + 1 + 4 = 39`. Это условный прогресс внутреннего
+буфера. Третий и четвёртый ReadInt записываются по сохранённым output
+указателям в 27978688/708; их привязка к metadata outDest/outCmd по-прежнему
+требует принятого instance ABI. Это ещё не offsets исходного TCP frame.
+
+До этой цепочки есть CopyIn (27978616), отдельный source object из
+`this+72` и destination object из `this+80`; cursor источника отдельно
+продвигается в 27978652. Null checks 27978624/636 и canonical `B`
+27978580 образуют предшествующие барьеры. **Caller JSON не содержит
+raw_instruction_u32**; helper JSON содержит. Поэтому raw-word проверка
+не уточняет условия canonical `B` у caller. Число 39 не является
+доказательством 47-байтового заголовка; body boundary, framing success
+path и endian пока не подтверждены.
+
+В pre-copy участке source cursor сбрасывается в 27978460, затем
+ReadInt вызывается в 27978488 и 27978548. Второй результат сохраняется
+в W20 и передаётся CopyIn как W3; W4 получает source cursor. Это
+поддерживает гипотезу двух 4-байтовых framing полей перед внутренними
+39 байтами. Однако путь 27978508–540 уменьшает cursor на 3 перед
+повтором первого чтения: выбранное начало кадра может быть позже
+начала накопленного буфера. Проверка `8+39=47` остаётся гипотезой.
+Условия canonical `B` 27978468/27978504/27978532/27978580 и контракт
+copy-like target 41058468 ещё не установлены.
+
+Следующий ограниченный шаг: подготовить восполнение четырёх raw words
+из уже известного pre-copy участка caller с отдельным scope и helper
+review; затем доказать copy contract, scratch length и numeric conversion. До
+подтверждения wire-контракта route extraction, GUI и PlayerStore
+остаются на текущей реализации. Последний полный набор: 297 тестов,
+296 выполнены, один skipped; в этом этапе код не менялся и набор
+не запускался повторно.

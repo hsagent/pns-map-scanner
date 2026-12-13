@@ -243,11 +243,13 @@ Macro after false, closed_without_save true. Последующий bounded iden
 lookup сопоставил `27968888` с единственным static candidate
 `SocketByte.GetData`, а `27968340` — с `SocketByte.ArrayReverse`; четыре
 другие цели в выбранном модуле остались unresolved. Runtime registration
-не подтверждена; brackets остаются только пределами чтения. Следующий шаг —
-ограниченный decode двух найденных кандидатов; wire offsets/endian пока
-не установлены.
-Код приложения и результат 297 тестов
-не менялись. Runtime регистрация, decoder и server47 route ещё не установлены.
+не подтверждена; brackets остаются только пределами чтения. Затем ограниченно
+декодированы два окна, 92/92 линейных инструкции суммарно. В `GetData`
+найдено 10 прямых `BL` site и 8 уникальных целей; их отдельный exact-pointer
+lookup завершён: один static candidate `SocketByte.get_tempByte`, семь
+no-match только в выбранной таблице. Runtime registration, decoder и
+server47 route не установлены; wire offsets/endian не подтверждены.
+Код приложения и последний результат 297 тестов не менялись.
 Подробности —
 [PROTOCOL.md](PROTOCOL.md).
 
@@ -255,6 +257,16 @@ lookup сопоставил `27968888` с единственным static candid
 продолжения согласованной работы; конкретные действия требуют актуального
 scope. Все семь исторических capture-разрешений использованы, нового
 захвата на этом этапе не выполнялось.
+
+Последний lookup прошёл scope guard и независимый review; результат
+сохранён локально в E-030. Review существующих отчётов завершён в E-031:
+подтверждены byte accesses, signed GT bounds и шаги cursor 4/8/1. Цепочка
+вызовов условно продвигает внутренний буфер на 39 байт; это ещё не wire layout.
+В старом caller-отчёте нет raw words, поэтому его branch conditions остаются
+неуточнёнными. Проверка четырёх JSON, 12 branches, пяти byte accesses и
+10 caller calls прошла с exit 0, без чтения ELF или нового decode. Следующий
+шаг — узко восполнить framing conditions, затем доказать длину scratch buffer
+и числовое преобразование. ABI, endian и wire offsets пока не установлены.
 
 ## Проверка
 

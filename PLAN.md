@@ -41,8 +41,11 @@
 | Inbound semantic review | Выполнен частично по существующему отчёту | Входы/выходы и helper-result chains наблюдаются; ABI binding и wire offsets не доказаны |
 | Exact helper identities | Завершено guard 0 / script 0: пять targets, пять methods | Single-exact SocketByte ReadInt/ReadByte/ReadDouble/ReadBoolean/CopyIn; четыре параметра, return types numeric unresolved |
 | Five grounded helper windows | Завершён guard 0 / exit 0 | Пять fully true/failure null, 237 инструкций / 948 байт, отчёт 133779 байт; macro after false, closed_without_save true |
-| Exact identities grounded read callees | Выполнен guard 0 / helper exit 0 | Из шести адресов `GetData` и `ArrayReverse` дали по одному точному кандидату `SocketByte`; четыре остаются unresolved в выбранном модуле; registration не подтверждена |
-| Следующий статический шаг | Подготовить bounded IDALib decode только двух найденных кандидатов | Опираться на exact pointer identities и fixed read brackets 244/124 байта; brackets не являются функциями; неразрешённые framework tails не искать расширенно |
+| Exact identities grounded read callees | Выполнен guard 0 / helper exit 0 | Из шести предыдущих адресов `GetData` и `ArrayReverse` дали по одному точному кандидату `SocketByte`; четыре остались unresolved в выбранном модуле; registration не подтверждена |
+| Два bounded окна `SocketByte` | Выполнен guard 0 / helper exit 0 | `ArrayReverse`: 31/31 инструкций; `GetData`: 61/61; вместе 92. Полные линейные окна не доказывают границы функций или семантику |
+| Вызовы `BL` внутри `GetData` | Выполнен guard 0 / helper exit 0; независимая сверка пройдена | 10 site tuple, 8 уникальных целей; один exact static candidate `SocketByte.get_tempByte`, семь no-match только в выбранной таблице; E-030 |
+| Review caller/helper и raw words | Завершён по четырём существующим JSON, независимая сверка пройдена | Побайтовый обмен, signed GT bounds и шаги cursor 4/8/1; условная сумма 39. В старом caller нет raw words; E-031 |
+| Следующий статический шаг | Подготовить узкое восполнение недостающих условий framing | Raw words только уже известного pre-copy участка ParseResponse; затем отдельно доказать длину scratch buffer и преобразование чисел. До этого route extraction не внедрять |
 | Ручной обход карты с монитором | После JSON | Обновления сохраняются и видны без ручного импорта |
 | Автоматический маршрут | После калибровки | Перемещения в выбранном эмуляторе, остановка и возобновление |
 
@@ -174,9 +177,9 @@ ReadByte, ReadDouble, ReadBoolean, CopyIn. У CopyIn четыре парамет
 Отдельный decode пяти grounded helper windows завершён guard 0 / exit 0.
 Все пять fully true/failure null: 44/37/44/35/77 инструкций, всего 237 /
 948 байт; отчёт 133779 байт совпал со status. Macro after false и
-closed_without_save true, strict gates сохранены. Следующий шаг —
-semantic review существующих helper/caller отчётов. Read widths/endian/
-cursor/wire offsets пока не установлены этим checkpoint. Brackets
+closed_without_save true, strict gates сохранены. На этом decode checkpoint
+read widths/endian/cursor/wire offsets ещё не устанавливались. Последующий
+review E-031 подтвердил шаги cursor и byte accesses, но не endian/wire offsets. Brackets
 не доказывают function extent или runtime registration. Decoder и
 server47 route не установлены. Код приложения не менялся; результат
 297 тестов сохранён, повторного запуска полного набора не было.
