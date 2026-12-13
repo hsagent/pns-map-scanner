@@ -783,9 +783,37 @@ ambiguous_match и unique_name_xy; последний сам по себе не 
 Финальная версия прошла независимый source review PASS. Focused suite:
 78 тестов — 29 comparator, 27 stream и 22 monitor. Текущий полный набор
 завершился за 2.097 секунды: 342 теста, 341 выполнен, один Windows symlink
-skip, OK, exit 0. Нового live capture после E-041 не было.
+skip, OK, exit 0. На checkpoint E-042 нового live capture после E-041 не было.
 
-Следующий этап — подтвердить success policy, затем по отдельному точному
-live scope выполнить fresh inventory и намеренные пользовательские
-enter+move с private stdin. До импорта остаются проверки identity, региона,
-единиц серверного щита и условий обновления БД.
+Диагностическая live сверка полей одной записи выполняется независимо от
+success policy и не подтверждает полномочия контекста. Следующий статический
+этап — predicate GameLuaCommand.FlyErrorCode. До импорта остаются identity,
+регион, единицы серверного щита и условия обновления БД.
+
+## Same-entry current-wire observation — E-043
+
+
+14 декабря 2026, 00:01:46–00:02:46 МСК, завершён один пассивный run:
+60.051 секунды, exit 0 / duration_elapsed, watchdog не сработал. 966 записей
+дали 125 полных candidate47 кадров, 125 принятых / 0 отклонённых, pending 0,
+synchronized=true; при начальной синхронизации пропущены 63 prefix bytes.
+Все 125 событий сохранены в 119 группах отдельного aggregate без потерь.
+Cleanup подтверждён; независимый result review PASS.
+
+
+Candidate 19/5 наблюдался 64 раза: 59 no_match, два incomplete / array_limit,
+три unique_name_xy. Во всех трёх совпадениях точные имя и outer X/Y
+относятся к одной записи; уровень совпадает, elemType — integer 2, elemId
+положительный. Это три сообщения, не доказательство различных тел или
+стабильности ID. Все 14 проверяемых identity-путей выбранной записи
+отсутствуют; nested playerId/serverId, root sid/mapType/mapId отсутствуют.
+Прежняя ID-сессия: invalidated / invalid_player_id, observations=0.
+Наличие playerId/serverId в другом элементе сообщения не даёт связи.
+
+
+Пользователь сообщил выход/вход и перемещения, однако candidate 19/4 и 801
+не наблюдались. Enter context не установлен. Result integer_unclassified;
+handler_success/context_authority=unconfirmed, move missing_context.
+GUI/БД импорт не выполнялся; private reference передан только stdin.
+Следующий шаг — отдельно scoped статическая проверка FlyErrorCode;
+потом enter context, identity/region/shield и правила допуска в хранилище.

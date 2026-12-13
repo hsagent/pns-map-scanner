@@ -56,7 +56,8 @@
 | Candidate47 route diagnostics | Исторический E-040: source review PASS, 69 focused tests; полный набор 310, OK, один skip | Unsigned BE module@16/cmd@20, атомарная связь route/body/events; status=unconfirmed; verifier и body-digest baseline не менялись |
 | Пассивная route+DTO сверка | Завершена: 60.032 секунды только перемещения, exit 0; E-041, независимый result review PASS | 91 полный кадр; 58 candidate 19/5, из них 55 с city paths; это объединения путей сообщения, не совпадение одной записи с эталоном |
 | Same-entry diagnostics | E-042 завершён: final source review PASS; 78 focused tests, полный набор 342, OK, один skip | Pure модуль map_diagnostics и stream/monitor; handler_success/context_authority всегда unconfirmed, числовая success policy неизвестна; GUI/БД не подключены |
-| Следующая проверка текущего wire | Сначала подтвердить success policy, затем отдельный live scope и fresh inventory | Намеренные enter+move с private stdin; route kinds 19/4, 19/5, 801/1, 801/2 остаются кандидатами, identity/region/shield открыты |
+| Same-entry live diagnostics | E-043: 125 кадров, 64 candidate 19/5, три совпадения одной записи; exit 0, cleanup подтверждён | Имя/X/Y/уровень совпали, elemType=2 и положительный elemId; playerId/serverId отсутствуют, enter не наблюдался, GUI/БД не подключены |
+| Numeric success policy | Открыто | Установить predicate GameLuaCommand.FlyErrorCode, затем проверить enter context; handler_success/context_authority остаются unconfirmed |
 | Ручной обход карты с монитором | После JSON | Обновления сохраняются и видны без ручного импорта |
 | Автоматический маршрут | После калибровки | Перемещения в выбранном эмуляторе, остановка и возобновление |
 
@@ -234,24 +235,36 @@ run не использовался; 19/4 и 801 routes не наблюдали�
 map_diagnostics и её передачу через stream/monitor. Она проверяет поля
 одной записи, но handler_success и context_authority всегда остаются
 unconfirmed. Candidate route kinds 19/4, 19/5, 801/1, 801/2 не устанавливают
-контекст, GUI/БД импорт не выполняется. Следующий этап — подтвердить
-success policy, затем подготовить отдельный live scope с fresh inventory
-для намеренных enter+move и private stdin. Перед импортом остаются
+контекст, GUI/БД импорт не выполняется. Диагностическая live сверка
+проверяет поля одной записи независимо от success policy и не подтверждает
+успех обработчика или полномочия map context. Следующий статический этап —
+установить predicate GameLuaCommand.FlyErrorCode. Перед импортом остаются
 identity, регион, единицы серверного щита и условия обновления БД.
 
 Финальная версия comparator прошла независимый source review PASS
 и 78 focused tests: 29 comparator, 27 stream, 22 monitor. Текущий полный
 набор — 342 теста за 2.097 секунды, OK, exit 0; 341 выполнен, один
-Windows symlink skip. Это синтетическая проверка, новый live capture
-после E-041 не выполнялся.
+Windows symlink skip. Это синтетическая проверка; на checkpoint E-042
+нового live capture после E-041 не было.
 Обязательные проверки пакета также пройдены: routing 221/221,
 verify-routing-coherence ALL PASS и smoke FAIL_COUNT=0.
+
+В E-043 (14 декабря 2026) выполнена отдельная 60.051-секундная пассивная
+проверка с private stdin: 125 полных кадров, exit 0, cleanup подтверждён.
+Из 64 candidate 19/5: 59 no_match, два incomplete/array_limit и три
+unique_name_xy. В каждой из трёх записей совпали имя, X/Y и уровень,
+elemType=2 и положительный elemId; nested playerId/serverId и root sid
+отсутствуют. Это не подтверждает стабильность ID, регион или success.
+Пользователь выполнил выход/вход и перемещения, но candidate 19/4 и 801
+не наблюдались; enter context остаётся открытым. К базе/GUI ничего
+не передавалось. Разрешение этого capture использовано, scope закрыт.
 
 Пользователь 13 декабря 2026 дал постоянное разрешение продолжать работу
 над сканером; уже разрешённые действия не требуют повторного согласия.
 Перед конкретным ACT обязателен актуальный scope с точными командами
 и эффектами. Семь ранних capture-разрешений и отдельное разрешение E-041
-использованы; последующее live действие требует нового точного scope.
+использованы; E-043 также завершён. Последующее live действие требует
+нового точного scope.
 
 Добавлены отдельные профили outer_element_profile (elemId/elemType выбранной
 внешней записи) и map_context_profile (корневые mapType/mapId/sid). Вывод
@@ -720,3 +733,20 @@ fixed entry-prefix 20407368/off20390984, 32 байта по новому scope.
 Numeric conversion 40403688/40404104/40404912 и copy-like 41058468
 остаются отдельными зависимостями. Код приложения не менялся;
 исторические 297 тестов приложения на этом этапе повторно не запускались.
+
+
+## Пауза — 14 декабря 2026
+
+
+По просьбе пользователя работа приостановлена после E-043. Результат и
+обезличенный aggregate сохранены; независимый result review PASS. Монитор
+остановлен, временные профили удалены. Исходный код после 27c14b3 не менялся.
+
+
+Продолжить с GameLuaCommand.FlyErrorCode: сначала подготовить и проверить
+узкий wrapper для relocation-aware lookup двух metadata-owned slots3631/3632
+в закреплённом inert ELF. Новый wrapper пока не создан, lookup и декодирование
+не выполнялись. Существующие helpers нельзя запускать целиком: они настроены
+на другие targets и могут сканировать всю таблицу. После отдельного scope,
+source review, synthetic checks и guard0 — два слота, затем отдельное
+ограниченное окно метода. До нового live run — fresh inventory и точный scope.
