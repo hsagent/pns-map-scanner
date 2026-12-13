@@ -194,9 +194,18 @@ GameFrameWork.Instruction. Найдены связи регистрации об
 к image 0 с metadata label Assembly-CSharp.dll. Это не отдельный найденный
 DLL; порядок параметров не определяет wire. Один fixed native entry
 подготовлен как данные: ELF64 little-endian ET_DYN AArch64, 50 649 184 байта;
-код не исполнялся и захвата не было. Тела нужных методов и wire offsets
-ещё не установлены. Следующий шаг — точный native routine создания/десериализации
-сетевого Instruction. Подробности — [PROTOCOL.md](PROTOCOL.md).
+код не исполнялся и захвата не было. Layout v1 остановился на проверке
+section headers; отдельная диагностика указала на предположение reader
+об array stride, повреждение ELF не доказано. После review формата v2
+завершился guard 0 / script 0: 10 program headers, 25 разрешённых section
+labels, 29 dynamic records, один module marker; ordinary RELA и PLT RELA.
+Последующий bounded data-only RELA mapping дал один поддержанный candidate:
+16 577 method slots, 16 221 непустой pointer и два выбранных target mapping.
+Это частичный статический результат: дополнительный массив 66 modules не
+подтверждён, 2356 relocation places unresolved, raw fallback не используется.
+Следующий шаг — отдельная диагностика array predicates. Тела нужных
+методов, runtime регистрация и wire offsets ещё не установлены. Подробности —
+[PROTOCOL.md](PROTOCOL.md).
 
 Постоянное разрешение пользователя от 13 декабря 2026 сохраняется для
 продолжения согласованной работы; конкретные действия требуют актуального

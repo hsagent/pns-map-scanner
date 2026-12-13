@@ -24,7 +24,10 @@
 | Выбранные типы metadata | Bounded rb-only чтение трёх типов завершено; guard 0 / script 0, v31 | Найдены GameLuaCommand, GameFrameWork.LuaManager и GameFrameWork.Instruction; wire offsets не установлены |
 | Callsite metadata | Завершено: 3 типа, 4 метода, 20 параметров; guard 0 / script 0 | Все три типа в image 0 Assembly-CSharp.dll; это metadata label; порядок параметров не wire |
 | Native sample как данные | Подготовлен один fixed entry, 50 649 184 байта; guard 0 / script 0 | ELF64 little-endian ET_DYN AArch64, 10 program headers и 29 section headers; без исполнения |
-| Следующий статический шаг | Точный native routine создания/десериализации сетевого Instruction, пока не выполнен | Metadata не содержит тела метода и не даёт native адреса или runtime/wire offsets |
+| Native layout v1 и диагностика | v1 остановился на section predicate; отдельная диагностика завершена guard 0 / script 0 | Две array stride annotations против предположения reader; повреждение ELF не доказано |
+| Native layout v2 | Завершено guard 0 / script 0 после review формата | 10 program headers, 25 разрешённых section labels, 29 dynamic records, один module marker; ordinary RELA и PLT RELA |
+| RELA registration mapping | Частичное статическое сопоставление выполнено | Один поддержанный candidate, 16 577 slots / 16 221 nonnull, два выбранных target mapping; 2356 unresolved places; массив 66 modules не подтверждён |
+| Следующий статический шаг | Отдельная диагностика точных predicates массива modules | Затем чтение выбранных routines при достаточном подтверждении; runtime registration и wire offsets неизвестны |
 | Ручной обход карты с монитором | После JSON | Обновления сохраняются и видны без ручного импорта |
 | Автоматический маршрут | После калибровки | Перемещения в выбранном эмуляторе, остановка и возобновление |
 
@@ -95,9 +98,18 @@ Assembly-CSharp.dll; это metadata label, не отдельный найден
 Подготовка native sample как данных завершена: guard 0 / script 0, один
 fixed entry и один manifest. Проверен ELF64 little-endian ET_DYN AArch64,
 50 649 184 байта, 10 program headers и 29 section headers. Код не исполнялся;
-сетевого захвата не было. Это подготовленный артефакт, а не найденная
-реализация Instruction. Следующий шаг — точный native routine его
-создания/десериализации; реализация и server47 route ещё не установлены.
+сетевого захвата не было. Первый layout reader остановился на section
+predicate. Отдельная диагностика показала две array stride annotations,
+которые не соответствовали предположению reader; повреждение ELF не доказано.
+После review формата v2 завершился guard 0 / script 0: 10 program headers,
+25 разрешённых section labels, 29 dynamic records и один module marker.
+Структурно установлены обычные RELA и PLT RELA. Bounded data-only
+registration mapping дал один поддержанный candidate: 16 577 method slots,
+16 221 непустой pointer и два выбранных target mapping. Это частичный
+статический результат: 2356 relocation places остаются unresolved и не
+заменяются raw bytes, дополнительный массив из 66 modules не подтверждён.
+Следующий отдельный diagnostic проверит точные array predicates. Тела
+методов, полнота runtime регистрации и server47 route ещё не установлены.
 Live-совместимость, регион города и единицы щита остаются открытыми.
 Строгие проверки, ID-сессия и PlayerStore не менялись.
 

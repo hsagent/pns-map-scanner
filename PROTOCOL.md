@@ -277,10 +277,28 @@ duration, sName. Имена mId/key и порядок параметров си�
 little-endian ET_DYN AArch64, размер 50 649 184 байта, 10 program headers
 и 29 section headers. Код не исполнялся, нового захвата не было.
 
-Следующий узкий шаг — точный native routine создания/десериализации
-сетевого Instruction. Подготовка артефакта не устанавливает нужную
-реализацию, native адреса или wire offsets. Связь серверного 47-байтового
-заголовка с moduleId/cmd остаётся неподтверждённой.
+Первый bounded layout reader остановился на section predicate. Отдельный
+header diagnostic завершился guard 0 / script 0 и выявил только две array
+stride annotations, которые противоречили предположению reader. Этот отказ
+не доказывает повреждение исходного ELF. После review спецификации v2
+завершился guard 0 / script 0: 10 program headers, 25 разрешённых section
+labels, 29 dynamic records и один выбранный module marker. Структура
+содержит обычные RELA и PLT RELA; packed relocation decoder на этом
+основании не требуется. v1 и его отказ сохранены отдельно от результата v2.
+
+Последующий bounded data-only RELA mapping дал один поддержанный candidate
+module в статически разрешённом pointer view: 16 577 method slots,
+16 221 непустой pointer, два выбранных target mapping для Instruction.ctor
+и LuaManager.SimpleInstrSend. Это ещё не подтверждение полной runtime
+регистрации: дополнительный массив из 66 modules не найден по проверенным
+predicates, а 2356 relocation places остаются unresolved. Они отдельно
+посчитаны и не заменяются raw pointer fallback. Уникальность candidate
+относится только к этому ограниченному resolved view.
+
+Следующий узкий шаг — отдельная диагностика точных predicates массива
+modules. Тела выбранных methods ещё не прочитаны; mapping не устанавливает
+receive-parser, поведение runtime или wire offsets. Связь серверного
+47-байтового заголовка с moduleId/cmd остаётся неподтверждённой.
 
 Последний полный набор — 297 тестов: 296 успешных, один Windows symlink
 skip, OK, exit 0; reader покрыт 54 synthetic tests. Пользовательское

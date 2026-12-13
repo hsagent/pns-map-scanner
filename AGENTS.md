@@ -88,8 +88,20 @@
   Один fixed native entry подготовлен как данные: guard 0 / script 0,
   50 649 184 байта, ELF64 little-endian ET_DYN AArch64, 10 program headers
   и 29 section headers. Нативный код не исполнялся, захвата не было.
-  Следующий шаг — точный native routine создания/десериализации сетевого
-  Instruction; реализация и route ещё не установлены.
+  Первый bounded layout reader остановился на проверке section headers.
+  Отдельная диагностика показала только две несовместимые с предположением
+  reader аннотации stride у array sections; повреждение ELF не установлено.
+  После review формата v2 завершился guard 0 / script 0: 10 program headers,
+  25 разрешённых section labels, 29 dynamic records и один выбранный module
+  marker. Найдены обычные RELA и PLT RELA; это ещё не сопоставление методов.
+  Bounded data-only RELA mapping дал один поддержанный candidate module:
+  16 577 method slots, 16 221 непустой pointer, два выбранных target mapping.
+  Это уникальность только в разрешённом статически вычисленном pointer view;
+  2356 relocation places остаются unresolved, raw fallback запрещён.
+  Дополнительное подтверждение через массив из 66 modules не получено.
+  Следующий шаг — отдельная диагностика точных array predicates, затем
+  чтение выбранных routines при достаточном подтверждении. Тела методов,
+  runtime полнота регистрации и server47 route ещё неизвестны.
   Нового захвата после семи исторических запусков не было.
   Новые outer_element_profile и map_context_profile показывают только типы
   outer.elemId/elemType и root.mapType/mapId/sid для полного unique city
