@@ -239,9 +239,13 @@ Macro before/setter/after true/true/false; текущая временная IDA
 ReadBoolean и CopyIn, четыре параметра суммарно; return types unresolved.
 Decode пяти grounded helper windows завершён guard 0 / exit 0: все пять
 fully true/failure null, 237 инструкций / 948 байт, отчёт 133779 байт.
-Macro after false, closed_without_save true. Далее — semantic review
-существующих helper/caller отчётов, без заявления wire offsets; brackets
-не границы функций.
+Macro after false, closed_without_save true. Последующий bounded identity
+lookup сопоставил `27968888` с единственным static candidate
+`SocketByte.GetData`, а `27968340` — с `SocketByte.ArrayReverse`; четыре
+другие цели в выбранном модуле остались unresolved. Runtime registration
+не подтверждена; brackets остаются только пределами чтения. Следующий шаг —
+ограниченный decode двух найденных кандидатов; wire offsets/endian пока
+не установлены.
 Код приложения и результат 297 тестов
 не менялись. Runtime регистрация, decoder и server47 route ещё не установлены.
 Подробности —

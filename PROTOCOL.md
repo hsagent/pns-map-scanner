@@ -387,3 +387,30 @@ skip, OK, exit 0; reader покрыт 54 synthetic tests. Пользовател
 постоянное разрешение от 13 декабря 2026 сохраняется, но конкретный ACT
 требует актуального scope с точной командой и эффектами. Все семь
 исторических capture-разрешений использованы; нового захвата не было.
+
+## Grounded `SocketByte` callee identities — 13 декабря 2026
+
+После завершённого пятиоконного decode подготовлен и независимо проверен
+bounded exact-pointer lookup. Helper сначала закрепил decode-отчёт по размеру
+и SHA-256 и сверил все 237 инструкций и десять фиксированных BL/B site tuple;
+затем прочитал только закреплённые ELF и metadata. Guard завершился exit 0,
+lookup — exit 0; создан локальный ignored JSON размером 5645 байт. Сырые
+пакеты и пользовательские базы не читались.
+
+В пределах выбранной статической module candidate таблицы `27968888` имеет
+один pointer candidate для `GameFrameWork.JuFeng.SocketByte.GetData`
+(metadata token `0x06003C66`, один параметр); `27968340` — один candidate
+для `SocketByte.ArrayReverse` (token `0x06003C62`, три параметра). Обе
+идентичности — static candidates: optional module-array corroboration
+остаётся false, значит runtime registration не установлена. Metadata return
+types остаются unresolved runtimeTypeIndex, а не resolved CLR type names.
+
+Три tail-branch цели `40403688`, `40404104`, `40404912` и copy helper
+`41058468` не получили exact pointer в этом выбранном модуле. Это строго
+ограниченный no-match, а не отсутствие методов во всём ELF: другие модули,
+ближайшие указатели и raw relocation fallback не проверялись. Pointer brackets
+для двух найденных кандидатов равны 124 и 244 байтам и служат только
+exclusive read limits, не границами функций. Следующий предложенный шаг —
+fixed-window IDALib decode только этих двух кандидатов после отдельного
+helper review и scope guard. До анализа тела имена `GetData` и `ArrayReverse`
+не доказывают поведение, endian, ABI или wire layout.

@@ -41,7 +41,8 @@
 | Inbound semantic review | Выполнен частично по существующему отчёту | Входы/выходы и helper-result chains наблюдаются; ABI binding и wire offsets не доказаны |
 | Exact helper identities | Завершено guard 0 / script 0: пять targets, пять methods | Single-exact SocketByte ReadInt/ReadByte/ReadDouble/ReadBoolean/CopyIn; четыре параметра, return types numeric unresolved |
 | Five grounded helper windows | Завершён guard 0 / exit 0 | Пять fully true/failure null, 237 инструкций / 948 байт, отчёт 133779 байт; macro after false, closed_without_save true |
-| Следующий статический шаг | Semantic review существующих helper/caller отчётов | Brackets не границы функций; read widths/endian/cursor/wire offsets ещё не заявлены; native identity candidate-only |
+| Exact identities grounded read callees | Выполнен guard 0 / helper exit 0 | Из шести адресов `GetData` и `ArrayReverse` дали по одному точному кандидату `SocketByte`; четыре остаются unresolved в выбранном модуле; registration не подтверждена |
+| Следующий статический шаг | Подготовить bounded IDALib decode только двух найденных кандидатов | Опираться на exact pointer identities и fixed read brackets 244/124 байта; brackets не являются функциями; неразрешённые framework tails не искать расширенно |
 | Ручной обход карты с монитором | После JSON | Обновления сохраняются и видны без ручного импорта |
 | Автоматический маршрут | После калибровки | Перемещения в выбранном эмуляторе, остановка и возобновление |
 
