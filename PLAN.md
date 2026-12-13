@@ -47,7 +47,8 @@
 | Review caller/helper и raw words | Завершён по четырём существующим JSON, независимая сверка пройдена | Побайтовый обмен, signed GT bounds и шаги cursor 4/8/1; условная сумма 39. В старом caller нет raw words; E-031 |
 | Четыре framing conditions | Завершено guard 0 / helper 0, после независимого review и 80 synthetic checks | 16 байт анализа, один JSON 1303 байта; LT/EQ/LT/LT с точными targets. Гипотеза 8+39=47 поддержана, E-032 |
 | Getter scratch buffer | Завершён guard 0 / helper 0; 19 synthetic checks и независимый review | 26/26 инструкций, 104 байта; lazy cache this+16 и аргумент 10 вызова 20407368; длина массива не доказана; E-033 |
-| Следующий статический шаг | Уточнить контракт 20407368, numeric conversion и copy contract | Getter дал cache и аргумент 10; тип/длина массива, endian и live-совместимость ещё не доказаны. После них сопоставить candidate47; до этого route extraction не внедрять |
+| Entry-prefix allocation helper | Завершён guard 0 / helper 0; 24 synthetic tests и независимый review | 8/8 позиций, 32 байта; entry сохраняет W1 и делает unconditional B20415096, остальные позиции не fall-through; E-034 |
+| Следующий статический шаг | Разобрать allocation tail 20415096, numeric conversion и copy contract | Getter передаёт 10 дальше; тип/длина массива, endian и live-совместимость ещё не доказаны. После них сопоставить candidate47; до этого route extraction не внедрять |
 | Ручной обход карты с монитором | После JSON | Обновления сохраняются и видны без ручного импорта |
 | Автоматический маршрут | После калибровки | Перемещения в выбранном эмуляторе, остановка и возобновление |
 

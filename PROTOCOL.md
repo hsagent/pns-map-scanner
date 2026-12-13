@@ -601,3 +601,16 @@ scratch length=10 остаётся гипотезой; offset числового
 32 байта, без заявления function extent и без автоматического следования
 переходам. Конверсия и copy contract проверяются отдельно. Route extraction
 и подключение трафика к GUI/PlayerStore по этим данным ещё не реализованы.
+
+В E-034 отдельно декодирован 32-байтовый prefix 20407368: 8/8 позиций,
+guard 0 / helper 0 после 24 synthetic tests. Raw 2A0103E1 в entry
+сохраняет low32 аргумента W1 и zero-extends X1; raw 1400078B по
+20407372 — unconditional B к 20415096/off20398712. Это tail forwarding,
+без записи link. Следующие шесть линейных позиций не являются
+fall-through entry и не доказывают принадлежность той же функции.
+Результат: argument10 идёт дальше; actual length/type всё ещё неизвестны.
+Отчёт 6067 байт, SHA-256
+`326e763d7d75b01e83a1a361578e74ada3e7b275a12657556a7a97f38b979534`;
+macro after=false, closed_without_save=true. Следующая цель 20415096
+и conversion/copy prefixes требуют отдельного scope; автоматического
+чтения перехода при этом запуске не было.
