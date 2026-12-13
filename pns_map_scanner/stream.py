@@ -11,6 +11,7 @@ from .connections import GameConnection
 from .framing import (
     CandidateEnvelopeDecoder, CandidateFramingError, CandidateRoute, parse_candidate_header,
 )
+from .map_diagnostics import MapDiagnostic, describe_map_diagnostic
 from .schema import JsonShape, ShapeCatalog, describe_json_body
 from .verification import CityReference, CityVerification, CityVerificationSession
 
@@ -66,6 +67,7 @@ class DiscoveryEvent:
     route: CandidateRoute
     shape: JsonShape
     verification: CityVerification | None
+    map_diagnostic: MapDiagnostic | None = None
 
 
 class DiscoveryStream:
@@ -264,6 +266,12 @@ class DiscoveryStream:
                 shape = self.catalog.observe(routed.body)
                 verification = (self._verification_session.verify(routed.body)
                                 if self._verification_session is not None else None)
-                events.append(DiscoveryEvent(routed.route, shape, verification))
+                diagnostic = describe_map_diagnostic(
+                    routed.route, routed.body, self._reference_city,
+                )
+                events.append(DiscoveryEvent(
+                    routed.route, shape, verification,
+                    diagnostic if diagnostic.route_kind != "unrelated" else None,
+                ))
         self._events = tuple(events)
         return self._events

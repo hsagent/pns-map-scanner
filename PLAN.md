@@ -11,7 +11,7 @@
 | Отдельное окно, поиск и фильтры | Логика и видимое окно проверены | Пять страниц таблицы игроков, сортировка, фильтр щита и сброс; остальные фильтры покрыты тестами |
 | Автоматические проверки первого этапа | Выполнено: 31/31, exit 0 | 19 storage, 9 GUI, 3 entrypoint; только временные базы |
 | Видимое окно и импорт предоставленной БД | Завершено 13 декабря 2026 | Повторное обновление, наблюдение, закрытие и повторный запуск |
-| Диагностика JSON и транспорт | Синтетически проверено; последний полный набор 310 тестов, OK, exit 0, один skip | Отдельный CLI; bounded schema/types и явно неподтверждённый candidate route; deadline проверен живыми запусками |
+| Диагностика JSON и транспорт | Синтетически проверено; текущий полный набор 342 теста, OK, exit 0, один skip | Отдельный CLI; bounded schema/types, candidate route и same-entry diagnostics; deadline проверен живыми запусками |
 | Пассивный JSON карты | Шесть штатных запусков: 38, 67, 53, 23, 146, 182 JSON; четвёртый прерван watchdog | Седьмой завершился duration_elapsed, exit 0, pending 0 |
 | Сверка известного города | 10 событий в четвёртом, 11 в шестом, 12 в седьмом | В выбранных записях шестого и седьмого отсутствуют все 14 outer/inner identity-путей; регион и ID неизвестны |
 | Повторяемость playerId | RAM-сравнение готово и проверено синтетически | В выбранном городе nested playerId отсутствует; живые запуски не дали допустимых ID-наблюдений |
@@ -53,8 +53,10 @@
 | Первый exact PLT lookup | Остановлен на symbol_not_supported_import; отчёта нет, без повтора | Строгий undefined-only gate потребовал отдельной диагностики; E-037 |
 | Четыре exact numeric symbol records | Завершён guard 0 / helper 0; независимый result review PASS | Три undefined; symbol383 определён в section15, value20390168, size4; значение не прослеживалось; E-038 |
 | Четыре exact symbol names | Завершён guard 0 / helper 0; 7 synthetic tests и независимый result review PASS | memcpy/memmove/memset undefined; il2cpp_array_element_size defined; только 512 байт имён; E-039 |
-| Candidate47 route diagnostics | Source review PASS, 69 focused tests; полный набор 310, OK, один skip | Unsigned BE module@16/cmd@20, атомарная связь route/body/events; status=unconfirmed; verifier и body-digest baseline не менялись; E-040 |
-| Следующая проверка текущего wire | Отдельный scope для пассивного route+DTO наблюдения | Один полный кадр связывает candidate route и DTO; затем контекст, регион, единицы щита и условия БД |
+| Candidate47 route diagnostics | Исторический E-040: source review PASS, 69 focused tests; полный набор 310, OK, один skip | Unsigned BE module@16/cmd@20, атомарная связь route/body/events; status=unconfirmed; verifier и body-digest baseline не менялись |
+| Пассивная route+DTO сверка | Завершена: 60.032 секунды только перемещения, exit 0; E-041, независимый result review PASS | 91 полный кадр; 58 candidate 19/5, из них 55 с city paths; это объединения путей сообщения, не совпадение одной записи с эталоном |
+| Same-entry diagnostics | E-042 завершён: final source review PASS; 78 focused tests, полный набор 342, OK, один skip | Pure модуль map_diagnostics и stream/monitor; handler_success/context_authority всегда unconfirmed, числовая success policy неизвестна; GUI/БД не подключены |
+| Следующая проверка текущего wire | Сначала подтвердить success policy, затем отдельный live scope и fresh inventory | Намеренные enter+move с private stdin; route kinds 19/4, 19/5, 801/1, 801/2 остаются кандидатами, identity/region/shield открыты |
 | Ручной обход карты с монитором | После JSON | Обновления сохраняются и видны без ручного импорта |
 | Автоматический маршрут | После калибровки | Перемещения в выбранном эмуляторе, остановка и возобновление |
 
@@ -73,7 +75,7 @@ map-commands декодирует ровно эти шесть записей XO
 до создания нового каталога. Вывод — числовые имена файлов и manifest
 со смещениями и хешами; существующий каталог не перезаписывается.
 
-Последний полный unittest-набор после candidate route patch:
+Исторический полный unittest-набор E-040 после candidate route patch:
 **310 тестов, OK, exit 0** за 2.020 секунды, из них
 **один пропущен**: Windows не разрешила создать тестовую символическую
 ссылку. Остальные 309 выполнены успешно. Reader покрыт 54 synthetic tests;
@@ -106,7 +108,8 @@ Destination.MAP=801, Destination.WORLDMAP=19, MapType.WORLD_MAP=0.
 Fixed profiles map-commands, map-data и map-config сохранены.
 
 В candidate47 реализована явно неподтверждённая диагностика unsigned BE
-module@16/cmd@20; её соответствие текущему wire ещё не проверено.
+module@16/cmd@20. Последующая move-only проверка E-041 связала candidate 19/5
+с совместимыми DTO paths, но не подтвердила success policy или контекст.
 Известные offsets client29 не доказывают layout серверного заголовка
 и не переносятся на него.
 Проверен обоснованный static candidate GameLuaCommand: два обработчика
@@ -194,8 +197,8 @@ review E-031 подтвердил шаги cursor и byte accesses, но не en
 не доказывают function extent или runtime registration. Decoder и
 server47 route на этом checkpoint не были установлены. Последующие
 статические результаты и candidate route patch перечислены в таблице выше
-и текущем этапе ниже; исторический результат 297 тестов заменён новым
-полным набором из 310.
+и текущем этапе ниже; после исторического результата 297 тестов
+на checkpoint E-040 выполнен полный набор из 310.
 Live-совместимость, регион города и единицы щита остаются открытыми.
 Строгие проверки, ID-сессия и PlayerStore не менялись.
 
@@ -213,21 +216,42 @@ cmd@20 читаются как unsigned big-endian и атомарно связ�
 полным телом и событием одним проходом. Body-only adapters сохранены;
 статус unconfirmed не даёт контексту карты или ID новых полномочий.
 Строгий verifier и глобальный сессионный body-digest baseline сохранены.
-Source review PASS; 69 focused tests и полный набор 310 тестов завершены
-успешно с одним Windows symlink skip. GUI/БД и новый live capture
-в этот этап не входили.
+На checkpoint E-040 source review PASS; 69 focused tests и полный набор
+310 тестов завершены успешно с одним Windows symlink skip. GUI/БД
+и новый live capture в этот исторический этап не входили.
 
-Следующий шаг — отдельная пассивная проверка current-wire route+DTO
-в одном полном сообщении после пользовательских enter/move. Совпадение
-числовых module/cmd с архивными константами не заменяет проверки ответа
-и контекста карты. Перед импортом остаются gates региона города, единиц
-серверного щита и условий обновления БД.
+В E-041 выполнен отдельный пассивный capture с внутренним deadline:
+60.032 секунды, exit 0, duration_elapsed, watchdog не сработал. Получен
+91 полный candidate frame, pending 0; cleanup подтверждён. Пользователь
+только перемещал карту, выход/вход не выполнял. Candidate 19/5 наблюдался
+58 раз; 55 событий содержат пути outer X/Y и nested playerName/cityLevel,
+а также hasShield/shieldEnd. Это объединения путей в сообщении: они
+не доказывают наличие полей в одной записи города. Новый эталон в этом
+run не использовался; 19/4 и 801 routes не наблюдались, enter не проверен.
+Числовое значение успешного result не установлено.
+
+Текущий offline patch добавил pure same-entry диагностику
+map_diagnostics и её передачу через stream/monitor. Она проверяет поля
+одной записи, но handler_success и context_authority всегда остаются
+unconfirmed. Candidate route kinds 19/4, 19/5, 801/1, 801/2 не устанавливают
+контекст, GUI/БД импорт не выполняется. Следующий этап — подтвердить
+success policy, затем подготовить отдельный live scope с fresh inventory
+для намеренных enter+move и private stdin. Перед импортом остаются
+identity, регион, единицы серверного щита и условия обновления БД.
+
+Финальная версия comparator прошла независимый source review PASS
+и 78 focused tests: 29 comparator, 27 stream, 22 monitor. Текущий полный
+набор — 342 теста за 2.097 секунды, OK, exit 0; 341 выполнен, один
+Windows symlink skip. Это синтетическая проверка, новый live capture
+после E-041 не выполнялся.
+Обязательные проверки пакета также пройдены: routing 221/221,
+verify-routing-coherence ALL PASS и smoke FAIL_COUNT=0.
 
 Пользователь 13 декабря 2026 дал постоянное разрешение продолжать работу
 над сканером; уже разрешённые действия не требуют повторного согласия.
 Перед конкретным ACT обязателен актуальный scope с точными командами
-и эффектами. Все семь исторических capture-разрешений использованы;
-нового захвата на этом этапе не было.
+и эффектами. Семь ранних capture-разрешений и отдельное разрешение E-041
+использованы; последующее live действие требует нового точного scope.
 
 Добавлены отдельные профили outer_element_profile (elemId/elemType выбранной
 внешней записи) и map_context_profile (корневые mapType/mapId/sid). Вывод

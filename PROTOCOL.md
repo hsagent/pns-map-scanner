@@ -231,14 +231,16 @@ WorldMapElemType.CASTLE=2. Отдельный TileBuildingType.CASTLE=1 прин
 Установлены Destination.MAP=801, Destination.WORLDMAP=19 и
 MapType.WORLD_MAP=0. Вместе с обработчиками это определяет статические
 пары module/cmd: MAP enter=(801,1), move=(801,2); WORLDMAP assigned
-enter=(19,4), move=(19,5). Эти пары ещё не сопоставлены с wire заголовком.
+enter=(19,4), move=(19,5). На этом статическом checkpoint пары ещё
+не были сопоставлены с wire заголовком; move-only E-041 описан ниже.
 
 В scanner candidate47 decoder теперь извлекает unsigned big-endian
 `module_id` из `[16:20]` и `command_id` из `[20:24]`, связывая маршрут
 со своим полным телом одним проходом. Header целиком не сохраняется.
 Stream сохраняет эту связь в событиях, монитор явно выводит профиль
 `candidate_47_byte` и статус `unconfirmed`. Это кандидатная диагностика,
-описанная в E-040 ниже; её соответствие текущему wire ещё не проверено.
+описанная в E-040 ниже. В последующем E-041 numeric 19/5 и совместимые
+DTO paths наблюдались в полных кадрах; success policy и контекст не установлены.
 Offsets destination/command в клиентской 29-байтовой оболочке относятся
 к другому направлению и не переносятся на server47. По одному cmd или
 форме content маршрут не получает подтверждённую семантику. Регион
@@ -388,7 +390,7 @@ runtime registration или wire proof. Native identity
 
 На этом историческом checkpoint полный набор составлял 297 тестов:
 296 успешных, один Windows symlink skip, OK, exit 0; reader покрыт
-54 synthetic tests. Текущий итог приведён в E-040 ниже. Пользовательское
+54 synthetic tests. Следующий исторический итог приведён в E-040 ниже. Пользовательское
 постоянное разрешение от 13 декабря 2026 сохраняется, но конкретный ACT
 требует актуального scope с точной командой и эффектами. Все семь
 исторических capture-разрешений использованы; нового захвата не было.
@@ -718,12 +720,72 @@ native copy/cache contract. `il2cpp_array_element_size` не декодиров�
 Строгий verifier и глобальный сессионный body-digest baseline не менялись:
 candidate route не устанавливает map context, playerId или регион и
 не разделяет прежнюю ID-сессию на подтверждённые маршруты. GUI/PlayerStore
-не подключены; новый live capture не выполнялся. Source review PASS,
+не подключены; на checkpoint E-040 новый live capture не выполнялся. Source review PASS,
 69 focused tests и полный набор 310 тестов завершены успешно за 2.020
 секунды: 309 выполнены, один Windows symlink skip, OK, exit 0.
 
-Следующий этап — отдельно scoped пассивная сверка candidate route и
-соответствующего DTO в одном полном кадре текущей игры после пользовательских
-enter/move. Совпадение с архивными MAP/WORLDMAP числами не заменяет
-проверку результата и контекста. После неё остаются gates региона города,
+Следующим этапом тогда была отдельно scoped пассивная сверка candidate
+route и DTO; её результат E-041 приведён ниже. Совпадение с архивными
+MAP/WORLDMAP числами не заменяет проверку результата и контекста.
+
+## Move-only current-wire observation — E-041
+
+Один отдельно scoped пассивный capture завершился штатно за 60.032
+секунды: exit 0, duration_elapsed, watchdog не сработал. Принят 91 полный
+candidate frame без framing/parser failure, pending 0; cleanup
+подтверждён. Независимый result review сверил сохранённый aggregate, PASS.
+Пользователь подтвердил только перемещения карты, без выхода и входа.
+Поэтому этот run не проверяет enter и не устанавливает новый map context.
+
+Candidate route 19/5 наблюдался 58 раз, в 33 группах форм; error=null,
+truncated=false для всех этих событий. В 55 событиях сохранены пути
+outer X/Y и nested playerName/cityLevel, а также hasShield:boolean и
+shieldEnd:number. Это объединения путей внутри сообщения, не доказательство
+полей в одном элементе массива или совпадения с одним городом. Новый
+эталон в этом run не использовался; из type-only aggregate нельзя
+восстановить сравнение значений.
+
+Все 58 событий 19/5 содержат result:number, но значение успеха неизвестно.
+Root sid/mapType/mapId paths для 19/5 не сохранены. Candidate 19/4 и 801
+routes не наблюдались; факт движения согласуется только с архивным
+WORLDMAP move candidate. Наличие nested playerId/serverId paths
+в некоторых сообщениях не подтверждает их принадлежность городу:
+elemType==2 и same-entry equality не проверялись. Identity, регион
+и единицы щита остаются неизвестными; записи в GUI/БД не было.
+
+## Same-entry diagnostics — E-042
+
+Отдельный pure модуль map_diagnostics и интеграция stream/monitor
+добавляют проверку связанных полей в одной записи. Route kinds 19/4, 19/5,
+801/1, 801/2 классифицируются только как кандидаты. Архивный FlyErrorCode
+делегирует GameLuaCommand, числовая success policy не установлена; поэтому
+handler_success и context_authority всегда unconfirmed. Диагностика
+не устанавливает map context, не меняет строгий verifier и не импортирует
+данные в GUI/PlayerStore.
+
+Выбор записи выполняется только в непосредственном root.content: точное
+имя и внешние X/Y сначала определяют все совпадения. Уровень и elemType
+не исключают дубли из этого подсчёта. Для одного совпадения отдельно
+сравниваются cityLevel, elemType==2, положительный elemId, nested playerId
+с elemId той же записи и nested serverId с эталоном. Root sid проверяется
+отдельно и не заменяет отсутствующий serverId. Значения остаются в памяти;
+результат содержит только статические метки и счётчик совпадений.
+
+Статусы: no_reference, invalid_json, invalid_shape, incomplete, no_match,
+ambiguous_match и unique_name_xy; последний сам по себе не подтверждает
+уровень, тип города, регион или ID. Неполный обход, неверная запись либо
+превышение лимитов запрещают однозначный результат. Вложенные массивы
+и JSON-строки не используются как альтернативные источники записей.
+Для move context_status всегда missing_context; result/mapId имеют только
+типовую метку integer_unclassified, включая ноль и отрицательные числа.
+Никакое значение result не объявляется успешным.
+
+Финальная версия прошла независимый source review PASS. Focused suite:
+78 тестов — 29 comparator, 27 stream и 22 monitor. Текущий полный набор
+завершился за 2.097 секунды: 342 теста, 341 выполнен, один Windows symlink
+skip, OK, exit 0. Нового live capture после E-041 не было.
+
+Следующий этап — подтвердить success policy, затем по отдельному точному
+live scope выполнить fresh inventory и намеренные пользовательские
+enter+move с private stdin. До импорта остаются проверки identity, региона,
 единиц серверного щита и условий обновления БД.

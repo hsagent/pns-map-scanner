@@ -233,12 +233,16 @@ class MonitorTests(unittest.TestCase):
         messages = list(map(json.loads, output.splitlines()))
         diagnostics = messages[1:-1]
         self.assertEqual([item["status"] for item in diagnostics],
-                         ["schema", "city_verification", "schema", "city_verification"])
+                         ["schema", "city_verification", "schema", "city_verification",
+                          "map_diagnostic"])
         self.assertEqual([(item["route"]["module_id"], item["route"]["command_id"])
                           for item in diagnostics],
-                         [(0x89ABCDEF, 0xFEDCBA98), (0x89ABCDEF, 0xFEDCBA98), (19, 5), (19, 5)])
+                         [(0x89ABCDEF, 0xFEDCBA98), (0x89ABCDEF, 0xFEDCBA98),
+                          (19, 5), (19, 5), (19, 5)])
         self.assertEqual(diagnostics[1]["verification"]["status"], "unique_match")
         self.assertEqual(diagnostics[3]["verification"]["status"], "no_match")
+        self.assertEqual(diagnostics[4]["diagnostic"]["status"], "unique_name_xy")
+        self.assertEqual(diagnostics[4]["diagnostic"]["inner_server_check"], "mismatch")
         for item in diagnostics:
             self.assertEqual(item["route"]["profile"], "candidate_47_byte")
             self.assertEqual(item["route"]["status"], "unconfirmed")
@@ -247,6 +251,35 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(messages[-1]["accepted"], 2)
         self.assertEqual(messages[-1]["frames"], 2)
         for private in ("SyntheticRouteSecret", "987654321", "287454020", "1432778632"):
+            self.assertNotIn(private, output)
+            self.assertNotIn(private, repr(commands))
+
+    def test_map_diagnostic_output_keeps_success_unconfirmed_and_values_private(self):
+        reference = dict(server_id=17, x=123, y=456, city_level=22,
+                         player_name="SyntheticMapSecret")
+        entry = {"x": 123, "y": 456, "elemType": 2, "elemId": 987654321,
+                 "content": {"playerName": "SyntheticMapSecret", "cityLevel": 22,
+                             "serverId": 17, "playerId": 987654321}}
+        bodies = [json.dumps({"result": result, "mapType": 0, "sid": 17,
+                              "content": [entry]}).encode() for result in (0, -7)]
+        data = capture_line(envelope(bodies[0], module_id=19, command_id=4)
+                            + envelope(bodies[1], module_id=801, command_id=2))
+        result, output, _, commands = self.invoke(data, extra=("--verify-reference-stdin",),
+            reference_input=json.dumps(reference).encode() + b"\n")
+        self.assertEqual(result, 0)
+        messages = list(map(json.loads, output.splitlines()))
+        self.assertEqual([item["status"] for item in messages],
+            ["listening", "schema", "city_verification", "map_diagnostic",
+             "schema", "city_verification", "map_diagnostic", "summary"])
+        diagnostics = [item for item in messages if item["status"] == "map_diagnostic"]
+        self.assertEqual([item["diagnostic"]["route_kind"] for item in diagnostics],
+                         ["worldmap_enter", "map_move"])
+        for item in diagnostics:
+            self.assertEqual(item["diagnostic"]["status"], "unique_name_xy")
+            self.assertEqual(item["diagnostic"]["handler_success"], "unconfirmed")
+            self.assertEqual(item["diagnostic"]["context_authority"], "unconfirmed")
+            self.assertEqual(item["route"]["status"], "unconfirmed")
+        for private in ("SyntheticMapSecret", "987654321"):
             self.assertNotIn(private, output)
             self.assertNotIn(private, repr(commands))
 

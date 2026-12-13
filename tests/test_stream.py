@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import fields
+from dataclasses import asdict, fields
 import unittest
 import json
 
@@ -47,13 +47,60 @@ class DiscoveryStreamTests(unittest.TestCase):
         self.assertEqual(stream.verifications, tuple(event.verification for event in result))
         for event in result:
             self.assertEqual({field.name for field in fields(event)},
-                             {"route", "shape", "verification"})
+                             {"route", "shape", "verification", "map_diagnostic"})
+        self.assertEqual([event.map_diagnostic.route_kind for event in result],
+                         ["map_enter", "worldmap_move"])
+        self.assertEqual([event.map_diagnostic.inner_server_check for event in result],
+                         ["match", "mismatch"])
         self.assertNotIn("SyntheticRouteSecret", repr(result))
         self.assertNotIn("987654321", repr(result))
         with self.assertRaises(AttributeError):
             stream.verifications = ()
         stream.close()
         self.assertEqual(stream._events, ())
+
+    def test_map_diagnostics_use_each_frame_and_never_merge_entries_or_previous_results(self):
+        stream = make_stream(reference=CityReference(17, 123, 456, 22, "SyntheticMapSecret"))
+        entry = {"x": 123, "y": 456, "elemType": 2, "elemId": 987654321,
+                 "content": {"playerName": "SyntheticMapSecret", "cityLevel": 22,
+                             "serverId": 17, "playerId": 987654321}}
+        bodies = [json.dumps({"result": -7, "mapType": 0, "sid": 17,
+                              "content": entries}).encode()
+                  for entries in ([entry], [entry, {**entry, "elemType": 3}])]
+        events = stream.add_line_events(line(100,
+            frame(bodies[0], module_id=19, command_id=4)
+            + frame(bodies[1], module_id=19, command_id=5)
+            + frame(bodies[0], module_id=99, command_id=4)))
+        first, second = (event.map_diagnostic for event in events[:2])
+        self.assertEqual((first.status, first.matching_entries), ("unique_name_xy", 1))
+        self.assertEqual((first.city_level_check, first.elem_type_check, first.player_id_check),
+                         ("match", "castle_candidate", "match"))
+        self.assertEqual((second.status, second.matching_entries), ("ambiguous_match", 2))
+        self.assertEqual(second.player_id_check, "not_checked")
+        self.assertEqual(second.context_status, "missing_context")
+        self.assertIsNone(events[2].map_diagnostic)
+        for diagnostic in (first, second):
+            self.assertEqual(diagnostic.handler_success, "unconfirmed")
+            self.assertEqual(diagnostic.context_authority, "unconfirmed")
+        exported = repr([asdict(event) for event in events])
+        for private in ("SyntheticMapSecret", "987654321"):
+            self.assertNotIn(private, exported)
+        stream.close()
+        self.assertIsNone(stream._reference_city)
+        self.assertEqual(stream._events, ())
+
+    def test_map_route_without_reference_emits_only_bounded_observations(self):
+        stream = make_stream()
+        event, = stream.add_line_events(line(100, frame(
+            b'{"result":0,"mapType":0,"sid":17,"content":[]}',
+            module_id=801, command_id=2)))
+        self.assertIsNone(event.verification)
+        diagnostic = event.map_diagnostic
+        self.assertEqual(diagnostic.status, "no_reference")
+        self.assertEqual(diagnostic.result_check, "integer_unclassified")
+        self.assertEqual(diagnostic.root_sid_check, "no_reference")
+        self.assertEqual(diagnostic.context_authority, "unconfirmed")
+        stream.close()
 
     def test_event_split_retransmission_and_body_adapter_share_one_stream(self):
         stream = make_stream()

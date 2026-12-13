@@ -252,6 +252,9 @@ def main(argv: list[str] | None = None, *, _dedicated_host: bool = False) -> int
                         if event.verification is not None:
                             _emit({"status": "city_verification", "route": route,
                                    "verification": asdict(event.verification)})
+                        if event.map_diagnostic is not None:
+                            _emit({"status": "map_diagnostic", "route": route,
+                                   "diagnostic": asdict(event.map_diagnostic)})
                 if not duration_elapsed:
                     remaining = deadline - monotonic() if deadline is not None else None
                     if remaining is not None and remaining <= 0:
