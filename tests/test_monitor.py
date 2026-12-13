@@ -17,13 +17,27 @@ INTERFACE = r"\Device\NPF_{01234567-89ab-cdef-0123-456789abcdef}"
 CONNECTION = GameConnection("192.0.2.10", 50000, "198.51.100.10", 8013, 1)
 
 
-def payload_line(body: bytes, *, sequence: int = 100) -> bytes:
+def envelope(body: bytes, *, module_id: int = 0, command_id: int = 0) -> bytes:
     header = bytearray(47)
     header[:2] = b"\x80 "
     header[4:8] = (len(body) + 39).to_bytes(4, "big")
+    header[8:12] = (0x11223344).to_bytes(4, "big")
+    header[12:16] = (0x55667788).to_bytes(4, "big")
+    header[16:20] = module_id.to_bytes(4, "big")
+    header[20:24] = command_id.to_bytes(4, "big")
     header[43:47] = len(body).to_bytes(4, "big")
+    return bytes(header) + body
+
+
+def capture_line(payload: bytes, *, sequence: int = 100) -> bytes:
     return (f"1\t1.25\t198.51.100.10\t192.0.2.10\t8013\t50000\t{sequence}\t"
-            f"{(bytes(header) + body).hex()}\n").encode()
+            f"{payload.hex()}\n").encode()
+
+
+def payload_line(body: bytes, *, sequence: int = 100,
+                 module_id: int = 0, command_id: int = 0) -> bytes:
+    return capture_line(envelope(body, module_id=module_id, command_id=command_id),
+                        sequence=sequence)
 
 
 class FakeProcess:
@@ -193,12 +207,59 @@ class MonitorTests(unittest.TestCase):
         messages = [json.loads(item) for item in output.splitlines()]
         self.assertEqual([item["status"] for item in messages], ["listening", "schema", "summary"])
         self.assertIn("$.players[].name:string", messages[1]["paths"])
+        self.assertEqual(messages[1]["route"], {"profile": "candidate_47_byte",
+                         "status": "unconfirmed", "module_id": 0, "command_id": 0})
         self.assertNotIn("SyntheticSecret", output)
         self.assertEqual(messages[-1]["accepted"], 1)
         self.assertFalse(child.killed)
         self.assertNotIn("-w", commands[0])
         self.assertIn("duration:30", commands[0])
         self.assertEqual(messages[-1]["stop_reason"], "eof")
+
+    def test_coalesced_routes_are_emitted_with_each_shape_and_its_check(self):
+        reference = dict(server_id=17, x=123, y=456, city_level=22,
+                         player_name="SyntheticRouteSecret")
+        bodies = [json.dumps({"content": [{"x": 123, "y": 456, "content": {
+            "serverId": server, "cityLevel": 22, "playerName": "SyntheticRouteSecret",
+            "playerId": 987654321}}]}).encode() for server in (17, 18)]
+        data = capture_line(
+            envelope(bodies[0], module_id=0x89ABCDEF, command_id=0xFEDCBA98)
+            + envelope(b'opaque ' + envelope(bodies[0], module_id=999, command_id=999),
+                       module_id=888, command_id=888)
+            + envelope(bodies[1], module_id=19, command_id=5))
+        result, output, _, commands = self.invoke(data, extra=("--verify-reference-stdin",),
+            reference_input=json.dumps(reference).encode() + b"\n")
+        self.assertEqual(result, 0)
+        messages = list(map(json.loads, output.splitlines()))
+        diagnostics = messages[1:-1]
+        self.assertEqual([item["status"] for item in diagnostics],
+                         ["schema", "city_verification", "schema", "city_verification"])
+        self.assertEqual([(item["route"]["module_id"], item["route"]["command_id"])
+                          for item in diagnostics],
+                         [(0x89ABCDEF, 0xFEDCBA98), (0x89ABCDEF, 0xFEDCBA98), (19, 5), (19, 5)])
+        self.assertEqual(diagnostics[1]["verification"]["status"], "unique_match")
+        self.assertEqual(diagnostics[3]["verification"]["status"], "no_match")
+        for item in diagnostics:
+            self.assertEqual(item["route"]["profile"], "candidate_47_byte")
+            self.assertEqual(item["route"]["status"], "unconfirmed")
+            self.assertNotIn("body", item)
+            self.assertNotIn("header", item)
+        self.assertEqual(messages[-1]["accepted"], 2)
+        self.assertEqual(messages[-1]["frames"], 2)
+        for private in ("SyntheticRouteSecret", "987654321", "287454020", "1432778632"):
+            self.assertNotIn(private, output)
+            self.assertNotIn(private, repr(commands))
+
+    def test_invalid_coalesced_suffix_emits_no_route_or_valid_body_prefix(self):
+        data = capture_line(envelope(b'{"secret":"SyntheticRouteSecret"}',
+                                     module_id=801, command_id=1) + b'broken')
+        result, output, _, _ = self.invoke(data)
+        self.assertEqual(result, 2)
+        messages = list(map(json.loads, output.splitlines()))
+        self.assertEqual([item["status"] for item in messages], ["listening", "failed", "summary"])
+        self.assertEqual(messages[-1]["accepted"], 0)
+        self.assertNotIn("route", output)
+        self.assertNotIn("SyntheticRouteSecret", output)
 
     def test_internal_deadline_stops_silent_capture_and_still_cleans_and_summarizes(self):
         child = StalledProcess()
@@ -234,7 +295,7 @@ class MonitorTests(unittest.TestCase):
         child = StalledProcess(full + b"\t".join(fields) + b"\n")
         self.addCleanup(child.stdout.release.set)
         processed = Event()
-        original_add_line = DiscoveryStream.add_line
+        original_add_line = DiscoveryStream.add_line_events
 
         def observe_line(stream, line):
             result = original_add_line(stream, line)
@@ -246,7 +307,7 @@ class MonitorTests(unittest.TestCase):
             return 102.0 if processed.is_set() and child.stdout.entered.is_set() else 100.0
 
         with patch("pns_map_scanner.monitor.monotonic", side_effect=capture_clock), \
-                patch("pns_map_scanner.monitor.DiscoveryStream.add_line", new=observe_line):
+                patch("pns_map_scanner.monitor.DiscoveryStream.add_line_events", new=observe_line):
             result, output, child, _ = self.invoke(b"", extra=("--duration", "1"), child=child)
         self.assertEqual(result, 0)
         self.assertTrue(child.stdout.entered.is_set())

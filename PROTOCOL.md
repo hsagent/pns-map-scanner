@@ -233,12 +233,16 @@ MapType.WORLD_MAP=0. Вместе с обработчиками это опре�
 пары module/cmd: MAP enter=(801,1), move=(801,2); WORLDMAP assigned
 enter=(19,4), move=(19,5). Эти пары ещё не сопоставлены с wire заголовком.
 
-В scanner candidate47 decoder сохраняет только JSON body и отбрасывает
-остальные header bytes после проверки длин. Положение moduleId/cmd
-в серверной 47-байтовой оболочке не установлено. Offsets destination
-и command в клиентской 29-байтовой оболочке относятся к другому направлению
-и не переносятся на server47. По одному cmd или форме content маршрут
-не классифицируется. Регион города и единицы серверного щита неизвестны.
+В scanner candidate47 decoder теперь извлекает unsigned big-endian
+`module_id` из `[16:20]` и `command_id` из `[20:24]`, связывая маршрут
+со своим полным телом одним проходом. Header целиком не сохраняется.
+Stream сохраняет эту связь в событиях, монитор явно выводит профиль
+`candidate_47_byte` и статус `unconfirmed`. Это кандидатная диагностика,
+описанная в E-040 ниже; её соответствие текущему wire ещё не проверено.
+Offsets destination/command в клиентской 29-байтовой оболочке относятся
+к другому направлению и не переносятся на server47. По одному cmd или
+форме content маршрут не получает подтверждённую семантику. Регион
+города и единицы серверного щита неизвестны.
 
 Следующим обоснованным static candidate стал GameLuaCommand: MapCommand
 и WorldmapCommand явно наследуются от него. После guard exit 0 точный
@@ -382,8 +386,9 @@ runtime registration или wire proof. Native identity
 остаётся candidate; decoder и связь серверного 47-байтового заголовка
 с moduleId/cmd остаются неподтверждёнными. Приложение не менялось.
 
-Последний полный набор — 297 тестов: 296 успешных, один Windows symlink
-skip, OK, exit 0; reader покрыт 54 synthetic tests. Пользовательское
+На этом историческом checkpoint полный набор составлял 297 тестов:
+296 успешных, один Windows symlink skip, OK, exit 0; reader покрыт
+54 synthetic tests. Текущий итог приведён в E-040 ниже. Пользовательское
 постоянное разрешение от 13 декабря 2026 сохраняется, но конкретный ACT
 требует актуального scope с точной командой и эффектами. Все семь
 исторических capture-разрешений использованы; нового захвата не было.
@@ -530,12 +535,11 @@ ReadInt вызывается в 27978488 и 27978548. Второй резуль�
 последующая точная проверка описана ниже. Copy contract остаётся открытым.
 
 После report-only review выполнено описанное ниже восполнение четырёх
-raw words из известного pre-copy участка caller. Следующий шаг —
-доказать copy contract, scratch length и numeric conversion. До
-подтверждения wire-контракта route extraction, GUI и PlayerStore
-остаются на текущей реализации. Последний полный набор: 297 тестов,
-296 выполнены, один skipped; в этом этапе код не менялся и набор
-не запускался повторно.
+raw words из известного pre-copy участка caller. На этом историческом
+checkpoint следующим шагом были copy contract, scratch length и numeric
+conversion; код не менялся, полный набор оставался 297 тестов. Последующие
+проверки и candidate route диагностика описаны ниже. Они не подключают
+GUI/PlayerStore и не заменяют проверку текущего wire-контракта.
 
 ## Четыре pre-copy framing conditions — 13 декабря 2026
 
@@ -597,10 +601,11 @@ Guard 0 / helper 0; 19 synthetic tests, независимый result review, 26
 scratch length=10 остаётся гипотезой; offset числового чтения, endian,
 границы заголовка и совместимость с нынешним потоком из getter не следуют.
 
-Следующий fixed prefix 20407368/off20390984 имеет искусственный cap
-32 байта, без заявления function extent и без автоматического следования
-переходам. Конверсия и copy contract проверяются отдельно. Route extraction
-и подключение трафика к GUI/PlayerStore по этим данным ещё не реализованы.
+Следующий на том checkpoint fixed prefix 20407368/off20390984 имел
+искусственный cap 32 байта, без заявления function extent и без
+автоматического следования переходам. Его результат и отдельные проверки
+конверсии/copy приведены ниже. Позднейшая candidate route диагностика
+не подключает трафик к GUI/PlayerStore.
 
 В E-034 отдельно декодирован 32-байтовый prefix 20407368: 8/8 позиций,
 guard 0 / helper 0 после 24 synthetic tests. Raw 2A0103E1 в entry
@@ -630,11 +635,11 @@ Double entry вызывает 40403940, затем FMOV D0,X0 и RET; следу
 и return ещё не видны. Copy entry передаёт исходные аргументы в
 19963340; видимые проверки и return не доказывают byte-preserving copy.
 
-Эти результаты уточняют операции на успешных путях, но не устанавливают
-полную длину/тип cached buffer, конечный double load, copy contract
-или соответствие текущему wire. Новые зависимости автоматически не
-читались. Интеграция route/GUI/PlayerStore остаётся следующим этапом
-после завершения этих проверок и отдельной сверки с текущим потоком.
+Эти результаты на checkpoint E-035 уточняли операции на успешных путях,
+но не устанавливали полную длину/тип cached buffer, конечный double load,
+copy contract или соответствие текущему wire. Новые зависимости
+автоматически не читались. Последующие результаты и диагностическая
+интеграция route приведены ниже; GUI/PlayerStore остаются неподключёнными.
 
 ## Reader tail: длина, double и аргументы copy — E-036
 
@@ -657,9 +662,68 @@ Wrapper передаёт эти биты в D0. Поздние линейные 
 
 Copy helper готовит `X0=B+32+SXTW(j)`, `X1=A+32+SXTW(i)`,
 `X2=SXTW(n)`; при A!=B вызывает 47115488, при A==B — 47115584.
-Это устанавливает адреса и размер аргументов, но ещё не действие
-импортированных функций. Следующий отдельный lookup сопоставит эти
-две PLT-цели и две прежние allocation-цели с точными relocations.
-Порядок PLT entries не используется. Типы, полный copy contract,
-endian и current-wire compatibility не подменяются предположением.
-Route/GUI/PlayerStore и код приложения в этом этапе не менялись.
+Это устанавливает адреса и размер аргументов; последующий отдельный
+lookup двух copy PLT-целей и двух allocation-целей описан ниже. Порядок
+PLT entries не используется. Типы, полный copy contract, endian и
+current-wire compatibility не подменяются предположением. В E-036
+route/GUI/PlayerStore и код приложения не менялись.
+
+## Exact symbol mapping и names — E-037—E-039
+
+Первый bounded lookup четырёх PLT-целей прошёл guard, но остановился
+с `symbol_not_supported_import` без отчёта. Повтора или расширения
+не было. Отдельная диагностика E-038 сохранила строгую цепочку rawstub
+→ aligned GOT address → unique exact JUMP_SLOT relocation → indexed
+dynsym record. Она завершилась guard 0 / helper 0 и прошла независимый
+result review. Содержимое GOT не интерпретировалось.
+
+Причина первого отказа — третья выбранная запись: symbol383 определён
+в section15, value20390168, size4. Остальные три записи имеют undefined
+section и нулевые value/size. Это отказ предположения undefined-only,
+а не отказ mapping или доказательство повреждения образца.
+
+E-039 закрепил сохранённую числовую цепочку и тот же source hash, затем
+прочитал только четыре exact dynstr name slices по 128 байт, всего 512.
+Guard/helper завершились с exit 0 после семи synthetic tests; независимый
+result review PASS. Новых stub/relocation/symbol-record или code reads
+не было; defined value не прослеживалось.
+
+| Выбранная PLT-цель | Статическое имя | Объявление |
+| --- | --- | --- |
+| 47115488 | `memcpy` | undefined |
+| 47115584 | `memmove` | undefined |
+| 47116928 | `il2cpp_array_element_size` | defined |
+| 47115520 | `memset` | undefined |
+
+Имена уточняют declared symbol identities, но не доказывают runtime
+resolution, выполнение всех предшествующих tag/bounds gates или полный
+native copy/cache contract. `il2cpp_array_element_size` не декодировался.
+Статическое исследование на этом остановлено.
+
+## Candidate47 route diagnostics — E-040
+
+Под условием успешной сохраняющей copy/read цепочки сохранённые операции
+поддерживают candidate module@16 и command@20 в 47-байтовой оболочке.
+Числовые поля читаются как unsigned big-endian; это не безусловное
+доказательство архивного runtime или текущего wire. Exact element type,
+инварианты заполненного cache и все исключительные пути не установлены.
+
+В приложении `CandidateRoute` с фиксированными profile/status и transient
+`RoutedBody` связывают route и полное тело одним проходом. Stream events
+сохраняют соответствие route/schema/verification; body-only adapters
+остались совместимыми. Header целиком не сохраняется. Monitor выводит
+только выбранные `profile=candidate_47_byte`, `status=unconfirmed`,
+`module_id`/`command_id`; raw body/header не сериализуются.
+
+Строгий verifier и глобальный сессионный body-digest baseline не менялись:
+candidate route не устанавливает map context, playerId или регион и
+не разделяет прежнюю ID-сессию на подтверждённые маршруты. GUI/PlayerStore
+не подключены; новый live capture не выполнялся. Source review PASS,
+69 focused tests и полный набор 310 тестов завершены успешно за 2.020
+секунды: 309 выполнены, один Windows symlink skip, OK, exit 0.
+
+Следующий этап — отдельно scoped пассивная сверка candidate route и
+соответствующего DTO в одном полном кадре текущей игры после пользовательских
+enter/move. Совпадение с архивными MAP/WORLDMAP числами не заменяет
+проверку результата и контекста. После неё остаются gates региона города,
+единиц серверного щита и условий обновления БД.

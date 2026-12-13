@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import fields
 import unittest
 import json
 
@@ -8,10 +9,14 @@ from pns_map_scanner.stream import DiscoveryStream, DiscoveryStreamError, parse_
 from pns_map_scanner.verification import CityReference
 
 
-def frame(body: bytes) -> bytes:
+def frame(body: bytes, *, module_id: int = 0, command_id: int = 0) -> bytes:
     header = bytearray(47)
     header[:2] = b"\x80 "
     header[4:8] = (len(body) + 39).to_bytes(4, "big")
+    header[8:12] = (0x11223344).to_bytes(4, "big")
+    header[12:16] = (0x55667788).to_bytes(4, "big")
+    header[16:20] = module_id.to_bytes(4, "big")
+    header[20:24] = command_id.to_bytes(4, "big")
     header[43:47] = len(body).to_bytes(4, "big")
     return bytes(header) + body
 
@@ -25,6 +30,72 @@ def make_stream(**limits):
 
 
 class DiscoveryStreamTests(unittest.TestCase):
+    def test_events_pair_coalesced_routes_shapes_and_optional_checks_without_bodies(self):
+        stream = make_stream(reference=CityReference(17, 123, 456, 22, "SyntheticRouteSecret"))
+        bodies = [json.dumps({"content": [{"x": 123, "y": 456, "content": {
+            "serverId": server, "cityLevel": 22, "playerName": "SyntheticRouteSecret",
+            "playerId": 987654321}}]}).encode() for server in (17, 18)]
+        result = stream.add_line_events(line(100,
+            frame(bodies[0], module_id=801, command_id=1)
+            + frame(bodies[1], module_id=19, command_id=5)))
+        self.assertEqual([(event.route.module_id, event.route.command_id,
+                           event.verification.status) for event in result],
+                         [(801, 1, "unique_match"), (19, 5, "no_match")])
+        self.assertEqual(result[0].shape, result[1].shape)
+        self.assertEqual(len(stream.catalog.observations), 1)
+        self.assertEqual(stream.catalog.observations[0].occurrences, 2)
+        self.assertEqual(stream.verifications, tuple(event.verification for event in result))
+        for event in result:
+            self.assertEqual({field.name for field in fields(event)},
+                             {"route", "shape", "verification"})
+        self.assertNotIn("SyntheticRouteSecret", repr(result))
+        self.assertNotIn("987654321", repr(result))
+        with self.assertRaises(AttributeError):
+            stream.verifications = ()
+        stream.close()
+        self.assertEqual(stream._events, ())
+
+    def test_event_split_retransmission_and_body_adapter_share_one_stream(self):
+        stream = make_stream()
+        data = frame(b'{"x":1}', module_id=0x89ABCDEF, command_id=0xFEDCBA98)
+        self.assertEqual(stream.add_line_events(line(100, data[:30])), ())
+        result = stream.add_line_events(line(130, data[30:]))
+        self.assertEqual(len(result), 1)
+        self.assertEqual((result[0].route.module_id, result[0].route.command_id),
+                         (0x89ABCDEF, 0xFEDCBA98))
+        self.assertIsNone(result[0].verification)
+        self.assertEqual(stream.add_line_events(line(100, data)), ())
+        self.assertEqual(stream._events, ())
+        shape = stream.add_line(line(100 + len(data), frame(b'{"y":2}', module_id=19, command_id=4)))
+        self.assertEqual(shape, (stream._events[0].shape,))
+        self.assertEqual(stream.frames, 2)
+
+    def test_candidate_routes_do_not_partition_existing_identity_baseline(self):
+        stream = make_stream(reference=CityReference(17, 123, 456, 22, "Synthetic City"))
+        body = json.dumps({"content": [{"x": 123, "y": 456, "content": {
+            "cityLevel": 22, "playerName": "Synthetic City", "playerId": 87654321}}]}).encode()
+        first = frame(body, module_id=801, command_id=1)
+        second = frame(body, module_id=19, command_id=5)
+        events = stream.add_line_events(line(100, first + second))
+        self.assertEqual(events[0].verification.id_observation.observations, 1)
+        self.assertEqual(events[1].verification.id_observation.reason, "duplicate_body")
+        self.assertEqual(events[1].verification.id_observation.observations, 1)
+        self.assertEqual(events[1].route.status, "unconfirmed")
+        stream.close()
+
+    def test_framing_failure_clears_previous_events_without_emitting_valid_prefix(self):
+        stream = make_stream()
+        first = frame(b'{"x":1}', module_id=801, command_id=1)
+        self.assertEqual(len(stream.add_line_events(line(100, first))), 1)
+        with self.assertRaisesRegex(DiscoveryStreamError, "Candidate envelope framing failed"):
+            stream.add_line_events(line(100 + len(first),
+                frame(b'{"private":"SyntheticRouteSecret"}', module_id=19, command_id=4) + b'broken'))
+        self.assertEqual(stream._events, ())
+        self.assertEqual(stream.verifications, ())
+        self.assertEqual(stream.catalog.accepted, 1)
+        self.assertEqual(stream.frames, 1)
+        self.assertEqual(stream.pending_bytes, 0)
+
     def test_connection_cannot_change_and_closed_stream_cannot_resume(self):
         stream = make_stream()
         connection = stream.connection

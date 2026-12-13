@@ -8,9 +8,69 @@ does not perform TCP reassembly, find boundaries, or recover after gaps.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+
+
+CANDIDATE_HEADER_BYTES = 47
+
 
 class CandidateFramingError(ValueError):
     """A static, payload-free framing failure requiring an explicit reset."""
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class CandidateRoute:
+    """Unsigned header fields under an explicitly unconfirmed profile."""
+
+    module_id: int
+    command_id: int
+    profile: str = field(default="candidate_47_byte", init=False)
+    status: str = field(default="unconfirmed", init=False)
+
+    def __post_init__(self) -> None:
+        if any(type(value) is not int or not 0 <= value < 1 << 32
+               for value in (self.module_id, self.command_id)):
+            raise ValueError("Candidate route fields must be unsigned 32-bit integers")
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class RoutedBody:
+    """One transient body paired with its own candidate header route."""
+
+    route: CandidateRoute
+    body: bytes
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _CandidateHeader:
+    body_size: int
+    route: CandidateRoute
+
+
+def parse_candidate_header(
+    header: bytes | bytearray, *, max_body_bytes: int,
+) -> _CandidateHeader:
+    """Validate one full header without retaining it or mutating any state.
+
+    Module at offset 16 and command at offset 20 are candidate unsigned
+    big-endian fields, not an assertion about the current map protocol.
+    """
+    if type(max_body_bytes) is not int or max_body_bytes <= 0:
+        raise ValueError("Candidate body limit must be a positive integer")
+    if max_body_bytes > (1 << 32) - 40:
+        raise ValueError("Candidate body limit exceeds the length field")
+    if (not isinstance(header, (bytes, bytearray)) or len(header) != CANDIDATE_HEADER_BYTES
+            or header[0] < 128 or header[1] not in b" \t\r\n"):
+        raise CandidateFramingError("Invalid candidate envelope header")
+    following = int.from_bytes(header[4:8], "big")
+    body_size = int.from_bytes(header[43:47], "big")
+    if following != body_size + 39:
+        raise CandidateFramingError("Inconsistent candidate envelope lengths")
+    if body_size > max_body_bytes:
+        raise CandidateFramingError("Candidate body exceeds the byte limit")
+    route = CandidateRoute(int.from_bytes(header[16:20], "big"),
+                           int.from_bytes(header[20:24], "big"))
+    return _CandidateHeader(body_size, route)
 
 
 class CandidateEnvelopeDecoder:
@@ -23,7 +83,7 @@ class CandidateEnvelopeDecoder:
     JSON fallback or automatic resynchronization.
     """
 
-    HEADER_BYTES = 47
+    HEADER_BYTES = CANDIDATE_HEADER_BYTES
     _WHITESPACE = b" \t\r\n"
 
     def __init__(
@@ -67,6 +127,10 @@ class CandidateEnvelopeDecoder:
         raise CandidateFramingError(reason)
 
     def feed(self, chunk: bytes) -> tuple[bytes, ...]:
+        """Compatibility adapter consuming input once and returning bodies."""
+        return tuple(item.body for item in self.feed_routed(chunk))
+
+    def feed_routed(self, chunk: bytes) -> tuple[RoutedBody, ...]:
         """Consume a bounded chunk, retaining only an incomplete envelope.
 
         All framing errors clear pending data and block further input until
@@ -81,7 +145,7 @@ class CandidateEnvelopeDecoder:
         if len(chunk) > self.max_chunk_bytes:
             self._fail("Candidate chunk exceeds the byte limit")
         self._buffer.extend(chunk)
-        bodies: list[bytes] = []
+        bodies: list[RoutedBody] = []
         cursor = 0
         frames = 0
         opaque_frames = 0
@@ -95,13 +159,14 @@ class CandidateEnvelopeDecoder:
                 self._fail("Invalid candidate envelope header")
             if available < self.HEADER_BYTES:
                 break
-            following = int.from_bytes(self._buffer[cursor + 4:cursor + 8], "big")
-            body_size = int.from_bytes(self._buffer[cursor + 43:cursor + 47], "big")
-            if following != body_size + 39:
-                self._fail("Inconsistent candidate envelope lengths")
-            if body_size > self.max_body_bytes:
-                self._fail("Candidate body exceeds the byte limit")
-            end = cursor + self.HEADER_BYTES + body_size
+            try:
+                header = parse_candidate_header(
+                    self._buffer[cursor:cursor + self.HEADER_BYTES],
+                    max_body_bytes=self.max_body_bytes,
+                )
+            except CandidateFramingError as error:
+                self._fail(str(error))
+            end = cursor + self.HEADER_BYTES + header.body_size
             if len(self._buffer) < end:
                 break
             frames += 1
@@ -109,7 +174,7 @@ class CandidateEnvelopeDecoder:
                 self._fail("Candidate frame count exceeds the feed limit")
             body = bytes(self._buffer[cursor + self.HEADER_BYTES:end])
             if body.lstrip(self._WHITESPACE).startswith((b"{", b"[")):
-                bodies.append(body)
+                bodies.append(RoutedBody(header.route, body))
             else:
                 opaque_frames += 1
             cursor = end

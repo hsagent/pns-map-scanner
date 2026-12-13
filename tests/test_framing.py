@@ -2,18 +2,121 @@ from __future__ import annotations
 
 import unittest
 
-from pns_map_scanner.framing import CandidateEnvelopeDecoder, CandidateFramingError
+from pns_map_scanner.framing import (
+    CandidateEnvelopeDecoder, CandidateFramingError, CandidateRoute, parse_candidate_header,
+)
 
 
-def _frame(body: bytes) -> bytes:
+def _frame(body: bytes, *, module_id: int = 0, command_id: int = 0) -> bytes:
     header = bytearray(47)
     header[:2] = b"\x80 "
     header[4:8] = (len(body) + 39).to_bytes(4, "big")
+    header[8:12] = (0x11223344).to_bytes(4, "big")
+    header[12:16] = (0x55667788).to_bytes(4, "big")
+    header[16:20] = module_id.to_bytes(4, "big")
+    header[20:24] = command_id.to_bytes(4, "big")
     header[43:47] = len(body).to_bytes(4, "big")
     return bytes(header) + body
 
 
 class CandidateEnvelopeDecoderTests(unittest.TestCase):
+    def test_routed_frames_preserve_unsigned_offset_fields_at_every_split(self) -> None:
+        body = b'{"private":"SyntheticRouteSecret"}'
+        frame = _frame(body, module_id=0x89ABCDEF, command_id=0xFEDCBA98)
+        for boundary in range(1, len(frame)):
+            with self.subTest(boundary=boundary):
+                decoder = CandidateEnvelopeDecoder()
+                self.assertEqual(decoder.feed_routed(frame[:boundary]), ())
+                result = decoder.feed_routed(frame[boundary:])
+                self.assertEqual(len(result), 1)
+                self.assertEqual(result[0].body, body)
+                self.assertEqual(result[0].route.module_id, 0x89ABCDEF)
+                self.assertEqual(result[0].route.command_id, 0xFEDCBA98)
+                self.assertEqual(result[0].route.profile, "candidate_47_byte")
+                self.assertEqual(result[0].route.status, "unconfirmed")
+                self.assertNotIn("SyntheticRouteSecret", repr(result))
+                self.assertNotIn(str(0x89ABCDEF), repr(result[0].route))
+
+    def test_routed_coalescing_opaque_and_partial_tail_keep_pairs(self) -> None:
+        decoder = CandidateEnvelopeDecoder()
+        first, second = b'{"value":1}', b'{"value":2}'
+        tail = _frame(second, module_id=19, command_id=5)
+        result = decoder.feed_routed(
+            _frame(first, module_id=801, command_id=1)
+            + _frame(b'opaque ' + _frame(b'{}', module_id=999, command_id=999),
+                     module_id=888, command_id=888)
+            + tail[:50]
+        )
+        self.assertEqual([(item.route.module_id, item.route.command_id, item.body)
+                          for item in result], [(801, 1, first)])
+        result = decoder.feed_routed(tail[50:])
+        self.assertEqual([(item.route.module_id, item.route.command_id, item.body)
+                          for item in result], [(19, 5, second)])
+        self.assertEqual(decoder.opaque_frames, 1)
+        self.assertEqual(decoder.pending_bytes, 0)
+
+    def test_body_adapter_and_routed_calls_share_one_consuming_decoder(self) -> None:
+        decoder = CandidateEnvelopeDecoder()
+        data = _frame(b'{"first":true}', module_id=801, command_id=2)
+        self.assertEqual(decoder.feed(data[:25]), ())
+        routed = decoder.feed_routed(data[25:])
+        self.assertEqual((routed[0].route.module_id, routed[0].body),
+                         (801, b'{"first":true}'))
+        self.assertEqual(decoder.feed(_frame(b'[]', module_id=19, command_id=4)), (b'[]',))
+        self.assertEqual(decoder.feed_routed(b''), ())
+
+    def test_later_invalid_header_returns_no_routed_prefix_and_clears_state(self) -> None:
+        decoder = CandidateEnvelopeDecoder()
+        with self.assertRaisesRegex(CandidateFramingError, "^Invalid candidate envelope header$"):
+            decoder.feed_routed(_frame(b'{"secret":"SyntheticRouteSecret"}',
+                                       module_id=801, command_id=1) + b'broken')
+        self.assertTrue(decoder.failed)
+        self.assertEqual(decoder.pending_bytes, 0)
+
+    def test_pure_header_parser_rejects_partial_and_inconsistent_headers(self) -> None:
+        data = _frame(b'{}', module_id=801, command_id=2)
+        header = parse_candidate_header(data[:47], max_body_bytes=2)
+        self.assertEqual(header.body_size, 2)
+        self.assertEqual((header.route.module_id, header.route.command_id), (801, 2))
+        with self.assertRaisesRegex(CandidateFramingError, "^Invalid candidate envelope header$"):
+            parse_candidate_header(data[:46], max_body_bytes=2)
+        changed = bytearray(data[:47])
+        changed[7] ^= 1
+        with self.assertRaisesRegex(CandidateFramingError, "^Inconsistent candidate envelope lengths$"):
+            parse_candidate_header(changed, max_body_bytes=2)
+        with self.assertRaisesRegex(CandidateFramingError, "^Candidate body exceeds the byte limit$"):
+            parse_candidate_header(data[:47], max_body_bytes=1)
+
+    def test_route_width_extremes_and_constructor_rejects_non_uint32_values(self) -> None:
+        result = CandidateEnvelopeDecoder().feed_routed(
+            _frame(b'{}', module_id=0, command_id=0xFFFFFFFF)
+            + _frame(b'[]', module_id=0xFFFFFFFF, command_id=0))
+        self.assertEqual([(item.route.module_id, item.route.command_id) for item in result],
+                         [(0, 0xFFFFFFFF), (0xFFFFFFFF, 0)])
+        for value in (True, False, -1, 1 << 32, 1.5, "1", None):
+            for module_id, command_id in ((value, 0), (0, value)):
+                with self.subTest(module_id=module_id, command_id=command_id):
+                    with self.assertRaisesRegex(ValueError,
+                            "^Candidate route fields must be unsigned 32-bit integers$"):
+                        CandidateRoute(module_id, command_id)
+        route = CandidateRoute(0, 0)
+        with self.assertRaises(AttributeError):
+            route.profile = "confirmed"
+        with self.assertRaises(TypeError):
+            CandidateRoute(0, 0, profile="confirmed")
+
+    def test_pure_header_parser_validates_limit_configuration(self) -> None:
+        header = _frame(b'{}')[:47]
+        for value in (0, -1, True, False, 1.5, "2", None):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError,
+                        "^Candidate body limit must be a positive integer$"):
+                    parse_candidate_header(header, max_body_bytes=value)
+        with self.assertRaisesRegex(ValueError, "^Candidate body limit exceeds the length field$"):
+            parse_candidate_header(header, max_body_bytes=(1 << 32) - 39)
+        self.assertEqual(parse_candidate_header(header,
+                         max_body_bytes=(1 << 32) - 40).body_size, 2)
+
     def test_header_and_body_may_be_split_at_every_boundary(self) -> None:
         body = b'{"synthetic":[1,2]}'
         frame = _frame(body)

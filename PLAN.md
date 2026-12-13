@@ -11,7 +11,7 @@
 | Отдельное окно, поиск и фильтры | Логика и видимое окно проверены | Пять страниц таблицы игроков, сортировка, фильтр щита и сброс; остальные фильтры покрыты тестами |
 | Автоматические проверки первого этапа | Выполнено: 31/31, exit 0 | 19 storage, 9 GUI, 3 entrypoint; только временные базы |
 | Видимое окно и импорт предоставленной БД | Завершено 13 декабря 2026 | Повторное обновление, наблюдение, закрытие и повторный запуск |
-| Диагностика JSON и транспорт | Синтетически проверено; последний полный набор 297 тестов, OK, exit 0 | Отдельный CLI; bounded schema-only; пятый и шестой запуски подтвердили deadline |
+| Диагностика JSON и транспорт | Синтетически проверено; последний полный набор 310 тестов, OK, exit 0, один skip | Отдельный CLI; bounded schema/types и явно неподтверждённый candidate route; deadline проверен живыми запусками |
 | Пассивный JSON карты | Шесть штатных запусков: 38, 67, 53, 23, 146, 182 JSON; четвёртый прерван watchdog | Седьмой завершился duration_elapsed, exit 0, pending 0 |
 | Сверка известного города | 10 событий в четвёртом, 11 в шестом, 12 в седьмом | В выбранных записях шестого и седьмого отсутствуют все 14 outer/inner identity-путей; регион и ID неизвестны |
 | Повторяемость playerId | RAM-сравнение готово и проверено синтетически | В выбранном городе nested playerId отсутствует; живые запуски не дали допустимых ID-наблюдений |
@@ -19,7 +19,7 @@
 | Тексты обработчиков локального клиента | Шесть согласованных TextAsset декодированы и разобраны | Подтверждены client dispatch, root sid при входе и различие enter/move; городские DTO делегируются MapData |
 | Обработка объектов в MapData | Согласованное чтение выполнено: 1 TextAsset, 23 287 байт, exit 0 | CASTLE использует elemId как playerId; обновляются переданные DTO, omission не означает удаление |
 | Числовой тип города | MapConfig прочитан: 1 TextAsset, 21 787 байт, exit 0 | WorldMapElemType.CASTLE=2; TileBuildingType.CASTLE=1 — отдельный enum |
-| Константы маршрутизации | Прочитаны 2 routing TextAsset, 14 204 байта, exit 0 | Destination.MAP=801, WORLDMAP=19; MapType.WORLD_MAP=0; server47 route ещё неизвестен |
+| Константы маршрутизации | Прочитаны 2 routing TextAsset, 14 204 байта, exit 0 | Destination.MAP=801, WORLDMAP=19; MapType.WORLD_MAP=0; связь с текущим wire ещё не подтверждена |
 | GameLuaCommand TextAsset | Точный fixed lookup завершился missing_asset; без повтора или расширения | Отсутствие такого TextAsset не доказывает отсутствие C#/native типа |
 | Выбранные типы metadata | Bounded rb-only чтение трёх типов завершено; guard 0 / script 0, v31 | Найдены GameLuaCommand, GameFrameWork.LuaManager и GameFrameWork.Instruction; wire offsets не установлены |
 | Callsite metadata | Завершено: 3 типа, 4 метода, 20 параметров; guard 0 / script 0 | Все три типа в image 0 Assembly-CSharp.dll; это metadata label; порядок параметров не wire |
@@ -49,8 +49,12 @@
 | Getter scratch buffer | Завершён guard 0 / helper 0; 19 synthetic checks и независимый review | 26/26 инструкций, 104 байта; lazy cache this+16 и аргумент 10 вызова 20407368; длина массива не доказана; E-033 |
 | Entry-prefix allocation helper | Завершён guard 0 / helper 0; 24 synthetic tests и независимый review | 8/8 позиций, 32 байта; entry сохраняет W1 и делает unconditional B20415096, остальные позиции не fall-through; E-034 |
 | Пять reader-contract prefixes | Завершён guard 0 / helper 0; 10 synthetic tests, независимый review | 184/184 позиции, 736 байт; int load32, Boolean byte/nonzero, double wrapper и copy delegation; E-035 |
-| Три reader-tail окна | Завершён guard 0 / helper 0; 14 synthetic tests и два независимых result review | 233/233 позиции, 932 байта; length-store/return и double load64; аргументы двух copy imports; E-036 |
-| Следующий статический шаг | Разрешить четыре уже наблюдённых PLT imports | Точные stub→GOT→JUMP_SLOT→dynsym; copy semantics, тип cached buffer и live-совместимость ещё открыты |
+| Три reader-tail окна | Завершён guard 0 / helper 0; 14 synthetic tests и два независимых result review | 233/233 позиции, 932 байта; length-store/return и double load64; аргументы двух copy PLT-вызовов; E-036 |
+| Первый exact PLT lookup | Остановлен на symbol_not_supported_import; отчёта нет, без повтора | Строгий undefined-only gate потребовал отдельной диагностики; E-037 |
+| Четыре exact numeric symbol records | Завершён guard 0 / helper 0; независимый result review PASS | Три undefined; symbol383 определён в section15, value20390168, size4; значение не прослеживалось; E-038 |
+| Четыре exact symbol names | Завершён guard 0 / helper 0; 7 synthetic tests и независимый result review PASS | memcpy/memmove/memset undefined; il2cpp_array_element_size defined; только 512 байт имён; E-039 |
+| Candidate47 route diagnostics | Source review PASS, 69 focused tests; полный набор 310, OK, один skip | Unsigned BE module@16/cmd@20, атомарная связь route/body/events; status=unconfirmed; verifier и body-digest baseline не менялись; E-040 |
+| Следующая проверка текущего wire | Отдельный scope для пассивного route+DTO наблюдения | Один полный кадр связывает candidate route и DTO; затем контекст, регион, единицы щита и условия БД |
 | Ручной обход карты с монитором | После JSON | Обновления сохраняются и видны без ручного импорта |
 | Автоматический маршрут | После калибровки | Перемещения в выбранном эмуляторе, остановка и возобновление |
 
@@ -69,16 +73,16 @@ map-commands декодирует ровно эти шесть записей XO
 до создания нового каталога. Вывод — числовые имена файлов и manifest
 со смещениями и хешами; существующий каталог не перезаписывается.
 
-Последний полный unittest-набор после добавления fixed profiles:
-**297 тестов, OK, exit 0**, из них
+Последний полный unittest-набор после candidate route patch:
+**310 тестов, OK, exit 0** за 2.020 секунды, из них
 **один пропущен**: Windows не разрешила создать тестовую символическую
-ссылку. Остальные 296 выполнены успешно. Reader покрыт 54 synthetic tests;
+ссылку. Остальные 309 выполнены успешно. Reader покрыт 54 synthetic tests;
 в тестах игра, реальные CAB, захват и предоставленные базы не использовались.
 Код и тесты также прошли независимый review без блокирующих замечаний.
 
 Подтверждено по статическому коду: dispatch использует moduleId и cmd.
 Последующее routing-чтение установило Destination.MAP=801 и
-Destination.WORLDMAP=19; их связь с wire пока неизвестна. Вход после
+Destination.WORLDMAP=19; их связь с текущим wire ещё не подтверждена. Вход после
 проверки результата и mapType задаёт контекст карты через корневой sid,
 очищает кэш и передаёт content в MapData. Перемещение передаёт content
 без явной очистки. Это не подтверждает глобальный snapshot, удаление
@@ -101,8 +105,10 @@ WorldMapElemType.CASTLE=2 не смешивается с TileBuildingType.CASTLE
 Destination.MAP=801, Destination.WORLDMAP=19, MapType.WORLD_MAP=0.
 Fixed profiles map-commands, map-data и map-config сохранены.
 
-Wire route в server47 остаётся неизвестным. Известные offsets client29
-не доказывают layout серверного заголовка и не переносятся на него.
+В candidate47 реализована явно неподтверждённая диагностика unsigned BE
+module@16/cmd@20; её соответствие текущему wire ещё не проверено.
+Известные offsets client29 не доказывают layout серверного заголовка
+и не переносятся на него.
 Проверен обоснованный static candidate GameLuaCommand: два обработчика
 явно наследуются от него. После guard exit 0 точный fixed TextAsset lookup
 дал missing_asset. Повтор или расширение не выполнялись. Последующая
@@ -186,10 +192,36 @@ closed_without_save true, strict gates сохранены. На этом decode 
 read widths/endian/cursor/wire offsets ещё не устанавливались. Последующий
 review E-031 подтвердил шаги cursor и byte accesses, но не endian/wire offsets. Brackets
 не доказывают function extent или runtime registration. Decoder и
-server47 route не установлены. Код приложения не менялся; результат
-297 тестов сохранён, повторного запуска полного набора не было.
+server47 route на этом checkpoint не были установлены. Последующие
+статические результаты и candidate route patch перечислены в таблице выше
+и текущем этапе ниже; исторический результат 297 тестов заменён новым
+полным набором из 310.
 Live-совместимость, регион города и единицы щита остаются открытыми.
 Строгие проверки, ID-сессия и PlayerStore не менялись.
+
+Текущий статический этап завершён E-037—E-039. Первый exact lookup
+остановился без отчёта на undefined-only gate. Отдельная числовая
+диагностика выявила defined symbol383 (section15/value20390168/size4),
+после чего bounded names lookup подтвердил memcpy/memmove/memset
+как undefined и il2cpp_array_element_size как defined. Прочитаны только
+четыре имени, 512 байт; значение defined-символа не прослеживалось.
+Имена не устанавливают runtime resolution и успешность всех native paths.
+Статическое исследование на этом остановлено.
+
+E-040 реализует отдельную candidate47 route диагностику: module@16 и
+cmd@20 читаются как unsigned big-endian и атомарно связаны со своим
+полным телом и событием одним проходом. Body-only adapters сохранены;
+статус unconfirmed не даёт контексту карты или ID новых полномочий.
+Строгий verifier и глобальный сессионный body-digest baseline сохранены.
+Source review PASS; 69 focused tests и полный набор 310 тестов завершены
+успешно с одним Windows symlink skip. GUI/БД и новый live capture
+в этот этап не входили.
+
+Следующий шаг — отдельная пассивная проверка current-wire route+DTO
+в одном полном сообщении после пользовательских enter/move. Совпадение
+числовых module/cmd с архивными константами не заменяет проверки ответа
+и контекста карты. Перед импортом остаются gates региона города, единиц
+серверного щита и условий обновления БД.
 
 Пользователь 13 декабря 2026 дал постоянное разрешение продолжать работу
 над сканером; уже разрешённые действия не требуют повторного согласия.

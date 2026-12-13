@@ -8,7 +8,9 @@ import math
 import re
 
 from .connections import GameConnection
-from .framing import CandidateEnvelopeDecoder, CandidateFramingError
+from .framing import (
+    CandidateEnvelopeDecoder, CandidateFramingError, CandidateRoute, parse_candidate_header,
+)
 from .schema import JsonShape, ShapeCatalog, describe_json_body
 from .verification import CityReference, CityVerification, CityVerificationSession
 
@@ -57,6 +59,15 @@ class DiscoveryStreamError(ValueError):
     """Static, payload-free error. Discard the stream after a failure."""
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class DiscoveryEvent:
+    """One frame's diagnostics, without retaining its body or header."""
+
+    route: CandidateRoute
+    shape: JsonShape
+    verification: CityVerification | None
+
+
 class DiscoveryStream:
     """Reassemble one exact flow, then describe candidate envelope bodies.
 
@@ -83,7 +94,7 @@ class DiscoveryStream:
             raise ValueError("Invalid city reference")
         self._reference_city = reference
         self._verification_session = CityVerificationSession(reference) if reference is not None else None
-        self.verifications: tuple[CityVerification, ...] = ()
+        self._events: tuple[DiscoveryEvent, ...] = ()
         self.max_pending_bytes = max_pending_bytes
         self.max_segments = max_segments
         self.max_prefix_bytes = max_prefix_bytes
@@ -111,6 +122,12 @@ class DiscoveryStream:
     def pending_bytes(self) -> int:
         return sum(len(data) for _, data in self._segments) + self._decoder.pending_bytes
 
+    @property
+    def verifications(self) -> tuple[CityVerification, ...]:
+        """Compatibility view of the most recent call's atomic events."""
+        return tuple(event.verification for event in self._events
+                     if event.verification is not None)
+
     def close(self) -> None:
         """Stop this stream and drop private state; retain the shape catalog."""
         self._closed = True
@@ -121,7 +138,7 @@ class DiscoveryStream:
             self._verification_session.close()
             self._verification_session = None
         self._reference_city = None
-        self.verifications = ()
+        self._events = ()
 
     def _fail(self, reason: str) -> None:
         self.close()
@@ -150,29 +167,39 @@ class DiscoveryStream:
         search_end = min(len(data), self.max_prefix_bytes + 1)
         offset = 0
         while offset < search_end:
-            if data[offset] < 128 or len(data) < offset + 47:
+            if (data[offset] < 128 or len(data) < offset + self._decoder.HEADER_BYTES
+                    or data[offset + 1] not in b" \t\r\n"):
                 offset += 1
                 continue
-            if data[offset + 1] not in b" \t\r\n":
+            try:
+                header = parse_candidate_header(
+                    data[offset:offset + self._decoder.HEADER_BYTES],
+                    max_body_bytes=self._decoder.max_body_bytes,
+                )
+            except CandidateFramingError:
                 offset += 1
                 continue
-            following = int.from_bytes(data[offset + 4:offset + 8], "big")
-            size = int.from_bytes(data[offset + 43:offset + 47], "big")
-            if following != size + 39 or size > self._decoder.max_body_bytes:
-                offset += 1
-                continue
-            end = offset + 47 + size
+            end = offset + self._decoder.HEADER_BYTES + header.body_size
             if len(data) < end:
                 # Do not promote a later nested header out of this partial body.
                 return None
-            if describe_json_body(data[offset + 47:end]).error is None:
+            if describe_json_body(data[offset + self._decoder.HEADER_BYTES:end]).error is None:
                 return offset
             # A whole opaque envelope is not a search region for nested frames.
             offset = end
         return None
 
     def add_line(self, line: bytes) -> tuple[JsonShape, ...]:
-        self.verifications = ()
+        """Compatibility adapter consuming the line once and returning shapes."""
+        return tuple(event.shape for event in self.add_line_events(line))
+
+    def add_line_events(self, line: bytes) -> tuple[DiscoveryEvent, ...]:
+        """Consume one line and pair each shape/check with its own route.
+
+        Candidate route fields are diagnostics only. Verification retains its
+        existing strict checks and single connection-wide identity baseline.
+        """
+        self._events = ()
         if self.failed:
             raise DiscoveryStreamError("Discovery stream requires restart")
         if self._closed:
@@ -222,22 +249,21 @@ class DiscoveryStream:
             self.skipped_prefix_bytes = boundary
             self._next = start + boundary
             self._segments[0] = (self._next, joined[boundary:])
-        shapes: list[JsonShape] = []
-        verifications: list[CityVerification] = []
+        events: list[DiscoveryEvent] = []
         while self._segments and self._segments[0][0] == self._next:
             start, joined = self._segments.pop(0)
             try:
-                bodies = self._decoder.feed(joined)
+                bodies = self._decoder.feed_routed(joined)
             except CandidateFramingError:
                 self._fail("Candidate envelope framing failed")
             self._next = start + len(joined)
             self._history = (self._history + joined)[-self._history_limit:]
             self._history_start = self._next - len(self._history)
             self.frames += len(bodies)
-            for body in bodies:
-                shape = self.catalog.observe(body)
-                shapes.append(shape)
-                if self._verification_session is not None:
-                    verifications.append(self._verification_session.verify(body))
-        self.verifications = tuple(verifications)
-        return tuple(shapes)
+            for routed in bodies:
+                shape = self.catalog.observe(routed.body)
+                verification = (self._verification_session.verify(routed.body)
+                                if self._verification_session is not None else None)
+                events.append(DiscoveryEvent(routed.route, shape, verification))
+        self._events = tuple(events)
+        return self._events

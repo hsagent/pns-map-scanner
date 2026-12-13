@@ -240,13 +240,18 @@ def main(argv: list[str] | None = None, *, _dedicated_host: bool = False) -> int
                         break
                     if kind != "line" or line is None:
                         raise DiscoveryStreamError("Invalid capture line")
-                    for shape in stream.add_line(line):
+                    for event in stream.add_line_events(line):
+                        route = {
+                            "profile": event.route.profile, "status": event.route.status,
+                            "module_id": event.route.module_id, "command_id": event.route.command_id,
+                        }
+                        shape = event.shape
                         _emit({"status": "schema", "paths": shape.paths,
                                "truncated": shape.truncated, "flags": shape.flags,
-                               "error": shape.error})
-                    for verification in stream.verifications:
-                        _emit({"status": "city_verification",
-                               "verification": asdict(verification)})
+                               "error": shape.error, "route": route})
+                        if event.verification is not None:
+                            _emit({"status": "city_verification", "route": route,
+                                   "verification": asdict(event.verification)})
                 if not duration_elapsed:
                     remaining = deadline - monotonic() if deadline is not None else None
                     if remaining is not None and remaining <= 0:
