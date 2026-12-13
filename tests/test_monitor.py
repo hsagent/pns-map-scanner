@@ -323,6 +323,37 @@ class MonitorTests(unittest.TestCase):
             self.assertNotIn(value, output)
             self.assertNotIn(value, repr(commands))
 
+    def test_flat_sibling_output_is_private_and_cannot_supply_missing_city_id(self):
+        reference = dict(server_id=17, x=123, y=456, city_level=22,
+                         player_name="SyntheticFlatSecret")
+        body = json.dumps({
+            "content": [{"x": 123, "y": 456, "content": {
+                "cityLevel": 22, "playerName": "SyntheticFlatSecret"}}],
+            "SyntheticPrivateArrayKey": [{"x": 123, "y": 456,
+                "playerName": "SyntheticFlatSecret", "playerId": 987654321,
+                "serverId": 17}],
+        }).encode()
+        result, output, _, commands = self.invoke(payload_line(body),
+            extra=("--verify-reference-stdin",),
+            reference_input=json.dumps(reference).encode() + b"\n")
+        self.assertEqual(result, 0)
+        verification = next(item["verification"] for item in map(json.loads, output.splitlines())
+                            if item["status"] == "city_verification")
+        self.assertEqual(verification["status"], "no_match")
+        self.assertEqual(verification["correspondence"]["region_check"], "absent")
+        flat = verification["flat_correspondence"]
+        self.assertEqual(flat["status"], "unique_name_xy")
+        self.assertEqual(flat["city_level_check"], "absent")
+        self.assertIn("playerId:number", flat["identity_profile"])
+        self.assertIn("serverId:number", flat["identity_profile"])
+        observation = verification["id_observation"]
+        self.assertEqual(observation["status"], "invalidated")
+        self.assertEqual(observation["reason"], "invalid_player_id")
+        self.assertEqual(observation["observations"], 0)
+        for value in ("SyntheticFlatSecret", "SyntheticPrivateArrayKey", "987654321"):
+            self.assertNotIn(value, output)
+            self.assertNotIn(value, repr(commands))
+
     def test_id_observation_output_contains_only_session_labels_and_counts(self):
         reference = dict(server_id=17, x=123, y=456, city_level=22, player_name="SyntheticSecret")
         body = json.dumps({"content": [{"x": 123, "y": 456, "content": {

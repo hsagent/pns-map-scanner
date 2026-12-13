@@ -14,6 +14,9 @@ from typing import BinaryIO
 from .schema import ShapeLimits, _load, _too_deep
 
 
+_IDENTITY_FIELDS = ("id", "playerId", "userId", "uid", "serverId", "regionId", "kingdomId")
+
+
 def _integer(value: object, *, minimum: int = 0, maximum: int = (1 << 31) - 1) -> bool:
     return type(value) is int and minimum <= value <= maximum
 
@@ -88,6 +91,21 @@ class CityIdObservation:
 
 
 @dataclass(frozen=True, slots=True)
+class FlatSiblingCorrespondence:
+    """Weaker direct-array name/XY diagnostic, never a city or import ID.
+
+    Fields belong to one flat sibling entry. Unknown container labels and
+    source values are never returned, and this result cannot supply a region
+    or identifier to city verification or the private ID session.
+    """
+
+    status: str = "unavailable"
+    matching_entries: int = 0
+    city_level_check: str = "unconfirmed"
+    identity_profile: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class CityVerification:
     status: str
     error: str | None = None
@@ -99,6 +117,7 @@ class CityVerification:
     anchor_diagnostics: tuple[CityAnchorDiagnostic, ...] = ()
     correspondence: CityCorrespondence = CityCorrespondence()
     id_observation: CityIdObservation = CityIdObservation()
+    flat_correspondence: FlatSiblingCorrespondence = FlatSiblingCorrespondence()
 
 
 def _kind(value: object) -> str:
@@ -180,8 +199,47 @@ def _identity_profile(entry: dict, content: dict) -> tuple[str, ...]:
     return tuple(
         f"{layer}.{field}:{_kind(mapping[field]) if field in mapping else 'absent'}"
         for layer, mapping in (("outer", entry), ("inner", content))
-        for field in ("id", "playerId", "userId", "uid", "serverId", "regionId", "kingdomId")
+        for field in _IDENTITY_FIELDS
     )
+
+
+def _flat_sibling_correspondence(root: dict, reference: CityReference,
+                                 limits: ShapeLimits) -> FlatSiblingCorrespondence:
+    """Inspect direct root arrays within shared budgets, without recursion.
+
+    All matching name/XY entries count before checking the optional level.
+    Budgets are checked before inspecting entries so key/array order cannot
+    turn an incomplete scan into a unique result or change a partial count.
+    """
+    if reference.player_name is None:
+        return FlatSiblingCorrespondence("not_requested")
+    if len(root) > limits.max_object_items:
+        return FlatSiblingCorrespondence("incomplete")
+    arrays = tuple(value for key, value in root.items()
+                   if key != "content" and isinstance(value, list))
+    if (any(len(array) > limits.max_array_items for array in arrays)
+            or sum(map(len, arrays)) > limits.max_nodes):
+        return FlatSiblingCorrespondence("incomplete")
+    matches = 0
+    selected = None
+    for array in arrays:
+        for entry in array:
+            if (not isinstance(entry, dict)
+                    or not isinstance(entry.get("playerName"), str)
+                    or entry["playerName"] != reference.player_name
+                    or not _integer(entry.get("x")) or entry["x"] != reference.x
+                    or not _integer(entry.get("y")) or entry["y"] != reference.y):
+                continue
+            matches += 1
+            selected = entry
+    if matches != 1:
+        return FlatSiblingCorrespondence("no_match" if matches == 0 else "ambiguous_match", matches)
+    level = _compare_integer(selected, "cityLevel", reference.city_level, minimum=1)
+    if level not in ("absent", "match"):
+        return FlatSiblingCorrespondence("level_conflict", matches, level)
+    profile = tuple(f"{field}:{_kind(selected[field]) if field in selected else 'absent'}"
+                    for field in _IDENTITY_FIELDS)
+    return FlatSiblingCorrespondence("unique_name_xy", matches, level, profile)
 
 
 def _correspondence(reference: CityReference, matches: int, selected: dict | None,
@@ -209,6 +267,8 @@ def verify_city_body(body: bytes, reference: CityReference) -> CityVerification:
     unique-match claim. A match says nothing about shield units or ID stability.
     The separate name/XY/level correspondence never supplies a missing region
     or changes the strict result; its profile contains types, not values.
+    The weaker direct sibling-array diagnostic is independent of both city
+    results and never supplies identifiers to their private ID session.
     """
     return _verify_city_body(body, reference)[0]
 
@@ -235,6 +295,14 @@ def _verify_city_body(body: bytes, reference: CityReference) -> tuple[CityVerifi
         return CityVerification("invalid_json", error="invalid_json"), None
     if not isinstance(root, dict):
         return CityVerification("invalid_shape", error="root_type"), None
+    flat = _flat_sibling_correspondence(root, reference, limits)
+    verification, selected = _verify_city_entries(root, reference, limits)
+    return replace(verification, flat_correspondence=flat), selected
+
+
+def _verify_city_entries(root: dict, reference: CityReference,
+                         limits: ShapeLimits) -> tuple[CityVerification, dict | None]:
+    """Retain the strict root.content contract independently of siblings."""
     entries = root.get("content")
     if not isinstance(entries, list):
         return CityVerification("invalid_shape", error="content_type"), None
