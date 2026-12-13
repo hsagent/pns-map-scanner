@@ -4,6 +4,11 @@
 - Это отдельное приложение и независимая ветка `map-scanner` без родителей
   из истории мини-игр. Восемь решателей остаются в `master`.
 - Читайте `README_RU.md` и `PLAN.md` перед продолжением.
+- Пользователь 13 декабря 2026 дал постоянное разрешение продолжать работу
+  над сканером. Для уже разрешённых действий повторное согласие не требуется;
+  перед конкретным ACT по-прежнему обязателен актуальный scope с точными
+  командами и раскрытыми эффектами. Исторические single-run allowance не
+  заменяют scope; все семь прежних capture-разрешений использованы.
 - Исходные базы бота открываются только через SQLite `mode=ro` и
   `query_only=ON`. Не изменяйте их схему, данные или режим журналирования.
 - База сканера имеет собственные application_id и schema marker.
@@ -20,14 +25,14 @@
   bounded RAM-сессия сравнения playerId: наружу только статусы и счётчики,
   одинаковые тела не считаются повторно; equality не подтверждает регион
   или контракт импорта. Закрытие потока terminal; смена flow/reference
-  требует нового объекта. Весь набор — 228 тестов, exit 0.
+  требует нового объекта. На том checkpoint весь набор — 228 тестов, exit 0.
   До первого ID-наблюдения неполное тело даёт waiting_for_complete_body
   без изменения baseline; после него неполная структура terminal.
   identity_profile показывает только типы семи полей отдельно во внешнем
   entry и его content, без подстановки ID/региона.
   Пятый захват штатно завершился по внутреннему deadline: 23 JSON,
   exit 0, duration_elapsed, pending 0; watchdog не сработал. Городских
-  content[] не было, identity_profile вживую пока не получен. Пользователь
+  content[] не было, identity_profile в этом запуске не получен. Пользователь
   подтвердил, что карта была неподвижна; это вероятное объяснение, не факт причины.
   Шестой запуск штатно принял 146 JSON и дал 11 полных соответствий города.
   Во всех 11 отсутствовали все 14 проверяемых outer/inner identity-путей;
@@ -57,24 +62,45 @@
   контекст карты; enter очищает MapData перед update, move явно не очищает.
   CityData — заглушка; PlayerData относится к self DTO. Не ослаблять verifier.
   Отдельно разрешённый MapData декодирован: 1 TextAsset, 23287 байт, exit0.
-  Для CASTLE клиент сравнивает внешний elemId с playerId; числовой CASTLE
-  ещё неизвестен, elemId других типов не является общим ID игрока.
+  Для CASTLE клиент сравнивает внешний elemId с playerId. MapConfig прочитан:
+  1 TextAsset, 21787 байт, exit 0; WorldMapElemType.CASTLE=2. Отдельный
+  TileBuildingType.CASTLE=1 относится к другому enum. ElemId других типов
+  не является общим ID игрока.
   MapData обновляет только переданные DTO; ключи — координатные, content.coords
   задаёт footprint одного DTO. Explicit delete сверяет elemId и elemType;
   eviction/omission не удаляют игроков из БД. overTime — локальный счётчик.
-  Wire Destination, live-совместимость, регион города и единицы щита неизвестны.
-  Обе decode allowance использованы, offline scope ready=false. Подготовлен
-  fixed map-config=(MapConfig,); прежние map-commands/map-data сохранены.
-  Реальный MapConfig lookup не выполнен/не разрешён; точная команда в work.
+  Routing-чтение завершено: 2 TextAsset, 14204 байта, exit 0;
+  Destination.MAP=801, Destination.WORLDMAP=19, MapType.WORLD_MAP=0.
+  Это значения архивного клиента, не доказательство wire layout. Route
+  в серверной 47-байтовой оболочке неизвестен; client29 offsets нельзя
+  переносить на server47. Live-совместимость, регион города и единицы
+  щита не подтверждены. Точный fixed lookup GameLuaCommand завершился
+  missing_asset; расширения поиска или повтора не было. Затем bounded
+  rb-only проверка metadata v31 завершилась guard 0 / script 0 и установила
+  три выбранных типа: GameLuaCommand, GameFrameWork.LuaManager и
+  GameFrameWork.Instruction. Подтверждены регистрация обработчиков,
+  SimpleInstrSend с шестью параметрами и поля route/serverData у Instruction.
+  Следующее точное чтение callsite metadata завершено: три типа, четыре
+  метода, 20 параметров; guard 0 / script 0. Все три типа относятся к image 0
+  с metadata label Assembly-CSharp.dll; это не найденный отдельный DLL.
+  Порядок параметров сигнатуры не определяет порядок полей в wire.
+  Это структурные metadata, без тел методов, native адресов или wire offsets.
+  Один fixed native entry подготовлен как данные: guard 0 / script 0,
+  50 649 184 байта, ELF64 little-endian ET_DYN AArch64, 10 program headers
+  и 29 section headers. Нативный код не исполнялся, захвата не было.
+  Следующий шаг — точный native routine создания/десериализации сетевого
+  Instruction; реализация и route ещё не установлены.
+  Нового захвата после семи исторических запусков не было.
   Новые outer_element_profile и map_context_profile показывают только типы
   outer.elemId/elemType и root.mapType/mapId/sid для полного unique city
   correspondence. Старый identity14 сохранён; ID/регион не подставляются.
   Пока проверено синтетически; новый живой запуск не выполнялся.
-  Последний набор — 288 тестов, OK, exit 0: 287 выполнены, один symlink
-  test пропущен из-за прав Windows.
+  Последний набор — 297 тестов, OK, exit 0: 296 выполнены, один symlink
+  test пропущен из-за прав Windows. Reader покрыт 54 synthetic tests.
   Не представляйте наблюдение за внешней БД как захват игрового трафика.
-- Не запускайте repository scripts без согласованной точной команды
-  и раскрытия побочных эффектов; используйте существующее окружение
+- Не запускайте repository scripts вне разрешённого scope с точной командой
+  и раскрытыми побочными эффектами; ранее данное разрешение сохраняется.
+  Используйте существующее окружение
   Python/PySide6, не устанавливайте зависимости без необходимости.
 - Тесты: `python -B -X utf8 -m unittest discover -s tests -v`.
   Qt-тесты запускаются offscreen и создают только временные базы.

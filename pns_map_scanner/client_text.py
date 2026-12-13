@@ -25,7 +25,9 @@ ASSET_NAMES = (
 )
 MAP_DATA_ASSET_NAMES = ("MapData",)
 MAP_CONFIG_ASSET_NAMES = ("MapConfig",)
-PROFILE_NAMES = ("map-commands", "map-data", "map-config")
+MAP_ROUTING_ASSET_NAMES = ("Destination", "MapType")
+MAP_DISPATCH_ASSET_NAMES = ("GameLuaCommand",)
+PROFILE_NAMES = ("map-commands", "map-data", "map-config", "map-routing", "map-dispatch")
 EXPECTED_SOURCE_SHA256 = (
     "f16a5ff5f8ec16a2c9b43e969c14308bdeeef32ad59c4f0530150708daf7cc82"
 )
@@ -71,6 +73,10 @@ def _asset_names_for_profile(profile: str) -> tuple[str, ...]:
         return MAP_DATA_ASSET_NAMES
     if profile == "map-config":
         return MAP_CONFIG_ASSET_NAMES
+    if profile == "map-routing":
+        return MAP_ROUTING_ASSET_NAMES
+    if profile == "map-dispatch":
+        return MAP_DISPATCH_ASSET_NAMES
     raise ClientTextError("invalid_profile")
 
 

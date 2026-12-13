@@ -56,7 +56,10 @@ class DecodeClientTextTests(unittest.TestCase):
         ))
         self.assertEqual(client_text.MAP_DATA_ASSET_NAMES, ("MapData",))
         self.assertEqual(client_text.MAP_CONFIG_ASSET_NAMES, ("MapConfig",))
-        self.assertEqual(client_text.PROFILE_NAMES, ("map-commands", "map-data", "map-config"))
+        self.assertEqual(client_text.MAP_ROUTING_ASSET_NAMES, ("Destination", "MapType"))
+        self.assertEqual(client_text.MAP_DISPATCH_ASSET_NAMES, ("GameLuaCommand",))
+        self.assertEqual(client_text.PROFILE_NAMES,
+                         ("map-commands", "map-data", "map-config", "map-routing", "map-dispatch"))
         self.assertEqual(client_text.MAX_INPUT_BYTES, 64 * 1024**2)
         self.assertEqual(client_text.MAX_SCRIPT_BYTES, 2 * 1024**2)
         self.assertEqual(client_text.MAX_TOTAL_DECODED_BYTES, 16 * 1024**2)
@@ -477,6 +480,160 @@ class MapConfigProfileTests(unittest.TestCase):
                 )
 
 
+class MapRoutingProfileTests(unittest.TestCase):
+    def test_map_routing_selects_exact_names_in_fixed_order_with_hashes_and_offsets(self):
+        names = ("MapType", "ArbitraryAsset", "MapConfig") + client_text.ASSET_NAMES + ("MapData", "Destination")
+        data, records = synthetic_source(names=names)
+        assets = client_text.decode_textassets(data, profile="map-routing")
+        self.assertEqual(tuple(asset.name for asset in assets), ("Destination", "MapType"))
+        for asset in assets:
+            self.assertEqual((asset.name_offset, asset.script_length_offset,
+                              asset.script_offset, asset.script_size), records[asset.name])
+            encoded = data[asset.script_offset:asset.script_offset + asset.script_size]
+            self.assertEqual(asset.encoded_sha256, digest(encoded))
+            self.assertEqual(asset.decoded_sha256, digest(asset.decoded_bytes))
+        self.assertEqual(tuple(asset.name for asset in client_text.decode_textassets(data)),
+                         client_text.ASSET_NAMES)
+        self.assertEqual(tuple(asset.name for asset in client_text.decode_textassets(data, profile="map-data")),
+                         ("MapData",))
+        self.assertEqual(tuple(asset.name for asset in client_text.decode_textassets(data, profile="map-config")),
+                         ("MapConfig",))
+
+    def test_map_routing_extract_is_inert_and_writes_two_numeric_files_with_provenance(self):
+        texts = {"Destination": b"Destination = {}\nos.execute('synthetic forbidden command')\n",
+                 "MapType": b"MapType = {}\nrequire('synthetic_missing_target')\n"}
+        data, _ = synthetic_source(names=client_text.MAP_ROUTING_ASSET_NAMES, texts=texts)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source, output = root / "synthetic.cab", root / "new-output"
+            source.write_bytes(data)
+            with patch.object(subprocess, "Popen", side_effect=AssertionError("no process")), \
+                    patch.object(socket, "socket", side_effect=AssertionError("no network")):
+                counts = client_text.extract_client_text(
+                    source, output, expected_sha256=digest(data), profile="map-routing",
+                )
+            self.assertEqual((counts.assets_written, counts.decoded_bytes),
+                             (2, sum(map(len, texts.values()))))
+            self.assertEqual(sorted(path.name for path in output.iterdir()),
+                             ["asset00.lua.txt", "asset01.lua.txt", "manifest.json"])
+            manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["profile"], "map-routing")
+            self.assertEqual(manifest["source"]["sha256"], digest(data))
+            self.assertEqual([entry["source_name"] for entry in manifest["assets"]],
+                             ["Destination", "MapType"])
+            for index, entry in enumerate(manifest["assets"]):
+                self.assertEqual(entry["output_file"], f"asset{index:02d}.lua.txt")
+                self.assertEqual((output / entry["output_file"]).read_bytes(), texts[entry["source_name"]])
+                self.assertEqual(entry["decoded_sha256"], digest(texts[entry["source_name"]]))
+            self.assertEqual(source.read_bytes(), data)
+
+    def test_missing_duplicate_and_malformed_either_routing_asset_fail_before_output(self):
+        valid, records = synthetic_source(names=client_text.MAP_ROUTING_ASSET_NAMES)
+        samples = []
+        for name in client_text.MAP_ROUTING_ASSET_NAMES:
+            missing, _ = synthetic_source(names=tuple(
+                other for other in client_text.MAP_ROUTING_ASSET_NAMES if other != name))
+            samples.append((name, missing, "missing_asset"))
+            for text in (b"local duplicate = 1", b""):
+                duplicate = bytearray(valid)
+                _record(duplicate, name, text)
+                samples.append((name, bytes(duplicate), "ambiguous_asset"))
+            for text, code in ((b"private invalid text", "invalid_script_head"),
+                               (b"local x = '\xff'", "invalid_script_utf8"),
+                               (b"local x = '\0'", "script_contains_nul")):
+                invalid, _ = synthetic_source(names=client_text.MAP_ROUTING_ASSET_NAMES, texts={name: text})
+                samples.append((name, invalid, code))
+            invalid = bytearray(valid)
+            struct.pack_into("<I", invalid, records[name][1], 0)
+            samples.append((name, bytes(invalid), "script_size_limit"))
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source, output = root / "synthetic.cab", root / "new-output"
+            for name, data, code in samples:
+                with self.subTest(name=name, code=code, size=len(data)):
+                    source.write_bytes(data)
+                    with self.assertRaisesRegex(client_text.ClientTextError, "^" + code + "$"):
+                        client_text.extract_client_text(
+                            source, output, expected_sha256=digest(data), profile="map-routing",
+                        )
+                    self.assertFalse(output.exists())
+
+    def test_routing_asset_names_are_not_arbitrary_profiles(self):
+        for profile in ("Destination", "MapType", "Destination,MapType"):
+            with self.subTest(profile=profile), \
+                    patch.object(client_text, "_checked_paths", side_effect=AssertionError("no path access")):
+                with self.assertRaisesRegex(client_text.ClientTextError, "^invalid_profile$"):
+                    client_text.extract_client_text(
+                        "synthetic-source", "synthetic-output",
+                        expected_sha256=client_text.EXPECTED_SOURCE_SHA256, profile=profile,
+                    )
+
+
+class MapDispatchProfileTests(unittest.TestCase):
+    def test_dispatch_exact_selection_preserves_existing_profiles_and_inert_provenance(self):
+        text = b"GameLuaCommand = {}\nos.execute('synthetic forbidden command')\n"
+        profiles = {
+            "map-commands": client_text.ASSET_NAMES, "map-data": ("MapData",),
+            "map-config": ("MapConfig",), "map-routing": ("Destination", "MapType"),
+            "map-dispatch": ("GameLuaCommand",),
+        }
+        names = tuple(name for selected in profiles.values() for name in selected) + ("ArbitraryAsset",)
+        data, records = synthetic_source(names=names, texts={"GameLuaCommand": text})
+        for profile, selected in profiles.items():
+            with self.subTest(profile=profile):
+                self.assertEqual(tuple(asset.name for asset in client_text.decode_textassets(data, profile=profile)),
+                                 selected)
+        self.assertEqual(tuple(asset.name for asset in client_text.decode_textassets(data)),
+                         client_text.ASSET_NAMES)
+        asset, = client_text.decode_textassets(data, profile="map-dispatch")
+        self.assertEqual((asset.name_offset, asset.script_length_offset, asset.script_offset, asset.script_size),
+                         records["GameLuaCommand"])
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source, output = root / "synthetic.cab", root / "new-output"
+            source.write_bytes(data)
+            with patch.object(subprocess, "Popen", side_effect=AssertionError("no process")), \
+                    patch.object(socket, "socket", side_effect=AssertionError("no network")):
+                counts = client_text.extract_client_text(
+                    source, output, expected_sha256=digest(data), profile="map-dispatch",
+                )
+            self.assertEqual((counts.assets_written, counts.decoded_bytes), (1, len(text)))
+            self.assertEqual(sorted(path.name for path in output.iterdir()),
+                             ["asset00.lua.txt", "manifest.json"])
+            self.assertEqual((output / "asset00.lua.txt").read_bytes(), text)
+            manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["profile"], "map-dispatch")
+            self.assertEqual(manifest["source"]["sha256"], digest(data))
+            entry, = manifest["assets"]
+            self.assertEqual((entry["source_name"], entry["output_file"]),
+                             ("GameLuaCommand", "asset00.lua.txt"))
+            self.assertEqual(entry["encoded_sha256"], asset.encoded_sha256)
+            self.assertEqual(entry["decoded_sha256"], digest(text))
+            self.assertEqual(source.read_bytes(), data)
+
+    def test_missing_duplicate_and_invalid_dispatch_asset_fail_before_output(self):
+        missing, _ = synthetic_source()
+        valid, _ = synthetic_source(names=("GameLuaCommand",))
+        invalid, _ = synthetic_source(names=("GameLuaCommand",),
+                                      texts={"GameLuaCommand": b"private invalid text"})
+        samples = [(missing, "missing_asset"), (invalid, "invalid_script_head")]
+        for text in (b"local duplicate = 1", b""):
+            duplicate = bytearray(valid)
+            _record(duplicate, "GameLuaCommand", text)
+            samples.append((bytes(duplicate), "ambiguous_asset"))
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source, output = root / "synthetic.cab", root / "new-output"
+            for data, code in samples:
+                with self.subTest(code=code, size=len(data)):
+                    source.write_bytes(data)
+                    with self.assertRaisesRegex(client_text.ClientTextError, "^" + code + "$"):
+                        client_text.extract_client_text(
+                            source, output, expected_sha256=digest(data), profile="map-dispatch",
+                        )
+                    self.assertFalse(output.exists())
+
+
 class ClientTextCliTests(unittest.TestCase):
     def run_main(self, arguments):
         stdout, stderr = io.StringIO(), io.StringIO()
@@ -569,6 +726,61 @@ class ClientTextCliTests(unittest.TestCase):
                 "--input", "private-source", "--expected-sha256", "0" * 64,
                 "--output", "private-output", "--profile", "map-config",
             ]), (2, "", "client_text: unexpected_source_sha256\n"))
+
+    def test_cli_map_routing_counts_and_provenance_preserve_fixed_order(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source, output = root / "private-source.cab", root / "private-output"
+            data, records = synthetic_source(names=("MapType", "Destination"))
+            source.write_bytes(data)
+            with patch.object(client_text, "EXPECTED_SOURCE_SHA256", digest(data)):
+                code, stdout, stderr = self.run_main([
+                    "--input", str(source), "--expected-sha256", digest(data),
+                    "--output", str(output), "--profile", "map-routing",
+                ])
+            self.assertEqual((code, stderr), (0, ""))
+            self.assertEqual(json.loads(stdout), {
+                "assets_written": 2, "decoded_bytes": sum(record[3] for record in records.values()),
+            })
+            self.assertNotIn("private", stdout)
+            manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["profile"], "map-routing")
+            self.assertEqual(manifest["source"]["sha256"], digest(data))
+            self.assertEqual([entry["source_name"] for entry in manifest["assets"]],
+                             ["Destination", "MapType"])
+
+    def test_routing_and_dispatch_profiles_cannot_override_the_cli_source_pin(self):
+        for profile in ("map-routing", "map-dispatch"):
+            with self.subTest(profile=profile), \
+                    patch.object(client_text, "extract_client_text", side_effect=AssertionError("no read")):
+                self.assertEqual(self.run_main([
+                    "--input", "private-source", "--expected-sha256", "0" * 64,
+                    "--output", "private-output", "--profile", profile,
+                ]), (2, "", "client_text: unexpected_source_sha256\n"))
+
+    def test_cli_map_dispatch_counts_and_fixed_profile_provenance(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source, output = root / "private-source.cab", root / "private-output"
+            data, records = synthetic_source(names=("GameLuaCommand",))
+            source.write_bytes(data)
+            with patch.object(client_text, "EXPECTED_SOURCE_SHA256", digest(data)):
+                code, stdout, stderr = self.run_main([
+                    "--input", str(source), "--expected-sha256", digest(data),
+                    "--output", str(output), "--profile", "map-dispatch",
+                ])
+            self.assertEqual((code, stderr), (0, ""))
+            self.assertEqual(json.loads(stdout), {
+                "assets_written": 1, "decoded_bytes": records["GameLuaCommand"][3],
+            })
+            manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["profile"], "map-dispatch")
+            self.assertEqual([entry["source_name"] for entry in manifest["assets"]], ["GameLuaCommand"])
+        with patch.object(client_text, "extract_client_text", side_effect=AssertionError("no read")):
+            self.assertEqual(self.run_main([
+                "--input", "private-source", "--expected-sha256", client_text.EXPECTED_SOURCE_SHA256,
+                "--output", "private-output", "--profile", "GameLuaCommand",
+            ]), (2, "", "client_text: invalid_arguments\n"))
 
     def test_map_data_profile_cannot_override_the_cli_source_pin(self):
         with patch.object(client_text, "extract_client_text", side_effect=AssertionError("no read")):
