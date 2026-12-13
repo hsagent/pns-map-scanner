@@ -215,9 +215,36 @@ guard 0 / python 0: два окна по 512 байт / 128 инструкций
 closed_without_save true. Helper прошёл 78 synthetic checks. Это линейные
 окна, не подтверждённые границы функций или полная семантика. Review отчёта
 выявил object stores/calls у candidate ctor; send slice не устанавливает
-receive-parser или wire layout. Следующий шаг — поиск прямых вызовов
-candidate ctor для выхода на входящую цепочку. Runtime регистрация,
-decoder и server47 route ещё не установлены. Подробности —
+receive-parser или wire layout. Прямой BL scan нашёл четыре site и три
+candidate method. Точный metadata lookup завершён guard 0 / python 0:
+три метода, 11 параметров. Для входящей цепочки выбран
+SocketConnection.ParseResponse с параметрами srcBytes/dataAvailable/outDest/outCmd;
+другие кандидаты — Lua constructor и AppFrame.SimpleInstrSend. Pointer
+brackets не доказывают границы функций или runtime registration. Первое
+окно ParseResponse на 489 инструкций остановилось на combined instruction
+size/address gate: wrapper exit 1, отчёт не создан, closed_without_save true.
+Диагностика установила первый отказ на индексе 89: IDA вернула 8-байтовый
+macro MOV при совпавшем адресе, строгий 4-байтовый gate его отклонил.
+Диагностический failure path ожидаем; база закрыта без сохранения,
+listing и успешного decode в диагностике нет. V2 с macros disabled
+остановился на report_byte_limit без отчёта; база закрыта без сохранения.
+V3 после source/synthetic review завершён guard 0 / exit 0: 489 из 489
+инструкций, 1956 байт, fully true, failure null, отчёт 252877 байт.
+Macro before/setter/after true/true/false; текущая временная IDA database
+закрыта без сохранения, строгие 4-byte/address gates сохранены. Это
+линейное окно, не доказательство границ функции. Review выделил входы,
+выходы и helper-result chains, но ABI binding и wire offsets ещё
+не доказаны. Exact pointer/metadata lookup завершён guard 0 / script 0:
+пять single-exact SocketByte methods — ReadInt, ReadByte, ReadDouble,
+ReadBoolean и CopyIn, четыре параметра суммарно; return types unresolved.
+Decode пяти grounded helper windows завершён guard 0 / exit 0: все пять
+fully true/failure null, 237 инструкций / 948 байт, отчёт 133779 байт.
+Macro after false, closed_without_save true. Далее — semantic review
+существующих helper/caller отчётов, без заявления wire offsets; brackets
+не границы функций.
+Код приложения и результат 297 тестов
+не менялись. Runtime регистрация, decoder и server47 route ещё не установлены.
+Подробности —
 [PROTOCOL.md](PROTOCOL.md).
 
 Постоянное разрешение пользователя от 13 декабря 2026 сохраняется для

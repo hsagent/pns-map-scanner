@@ -32,7 +32,16 @@
 | Basic IDA RPC | Завершено guard 0 / client 0; отрицательный listing | Два запроса с лимитом 128 дали по одной DCB data line, не инструкции; target/worker закрыты, supervisor остановлен |
 | Local IDALib decode_insn | Завершено guard 0 / python 0; helper прошёл 78 synthetic checks | Два окна по 512 байт / 128 инструкций, всего 256; closed_without_save true; линейные окна не границы функций |
 | Review декодированных окон | Выполнен по существующему отчёту | Candidate ctor содержит object stores/calls; send slice не устанавливает receive-parser или wire layout |
-| Следующий статический шаг | Поиск прямых вызовов candidate ctor для выхода на входящую цепочку | Native identity candidate-only; decoder и server47 route неизвестны |
+| Прямые BL-вызовы constructor | Завершено guard 0 / script 0 | Четыре site, три candidate method; pointer brackets не доказывают границы функций |
+| Metadata caller candidates | Завершено guard 0 / python 0: 3 метода, 11 параметров | Для входящей цепочки выбран SocketConnection.ParseResponse; другие — Lua constructor и AppFrame.SimpleInstrSend |
+| Первое окно ParseResponse | Остановлено на combined instruction size/address gate; wrapper exit 1 | Окно на 489 инструкций, отчёт не создан, closed_without_save true; успешный decode не заявлен |
+| Диагностика первого отказа | Причина подтверждена, диагностический failure path ожидаем | Индекс 89: length/size int8, точный адрес, is_macro true, canonical MOV; closed_without_save true, без listing |
+| Macro-disabled decode v2 | Остановлен на report_byte_limit; wrapper exit 1 | Отчёт не создан, closed_without_save true; полный decode этим запуском не подтверждён |
+| Macro-disabled decode v3 | Завершён guard 0 / exit 0 после source/synthetic review | 489 из 489 инструкций / 1956 байт, fully true, failure null; отчёт 252877 байт; macros true/true/false; closed_without_save true |
+| Inbound semantic review | Выполнен частично по существующему отчёту | Входы/выходы и helper-result chains наблюдаются; ABI binding и wire offsets не доказаны |
+| Exact helper identities | Завершено guard 0 / script 0: пять targets, пять methods | Single-exact SocketByte ReadInt/ReadByte/ReadDouble/ReadBoolean/CopyIn; четыре параметра, return types numeric unresolved |
+| Five grounded helper windows | Завершён guard 0 / exit 0 | Пять fully true/failure null, 237 инструкций / 948 байт, отчёт 133779 байт; macro after false, closed_without_save true |
+| Следующий статический шаг | Semantic review существующих helper/caller отчётов | Brackets не границы функций; read widths/endian/cursor/wire offsets ещё не заявлены; native identity candidate-only |
 | Ручной обход карты с монитором | После JSON | Обновления сохраняются и видны без ручного импорта |
 | Автоматический маршрут | После калибровки | Перемещения в выбранном эмуляторе, остановка и возобновление |
 
@@ -128,9 +137,48 @@ local IDALib decode_insn завершён guard 0 / python 0: два фикси�
 прошёл 78 synthetic checks. Control flow не прослеживался; окна не задают
 границы функций или полную семантику. Review существующих окон выявил
 object stores/calls у candidate ctor; send slice не устанавливает
-receive-parser или wire layout. Следующий шаг — поиск прямых вызовов
-candidate ctor для выхода на входящую цепочку. Decoder и server47 route
-не установлены.
+receive-parser или wire layout. Последующий прямой BL scan нашёл четыре site
+и три candidate method. Точный metadata lookup завершён guard 0 / python 0:
+три метода, 11 параметров. Для входящей цепочки выбран
+GameFrameWork.JuFeng.SocketConnection.ParseResponse с параметрами
+srcBytes/dataAvailable/outDest/outCmd; другие кандидаты — Lua constructor
+и AppFrame.SimpleInstrSend. Metadata ownership подтверждён, native pointer
+brackets остаются кандидатными и не доказывают function extent или runtime
+registration. Первое фиксированное окно ParseResponse на 489 инструкций
+остановилось на combined instruction size/address gate: wrapper exit 1,
+report_written false, closed_without_save true. Отдельная диагностика
+установила первый отказ на индексе 89: builtin int length/size равны 8,
+адрес совпадает, is_macro true, canonical mnemonic MOV. Gate правильно
+отклонил 8-байтовый macro result IDA. Диагностика завершилась ожидаемым
+failure path, closed_without_save true; listing и успешного decode нет.
+Индекс позволяет вывести 90 decode-вызовов с 89 предыдущими 4-byte gate
+passes, но это не отдельный записанный счётчик. V2 того же окна с macros
+disabled остановился на report_byte_limit и закрыл базу без сохранения;
+отчёт не создан, полный decode этим запуском не подтверждён. V3 после
+source/synthetic review завершился guard 0 / exit 0: 489 из 489 инструкций,
+1956 байт, window_fully_decoded true и failure_offset null. Размер отчёта
+252877 байт совпал с actual bytes. Macro before/setter/after true/true/false,
+closed_without_save true; изменялось только состояние текущей временной
+IDA database, строгие 4-byte/address gates сохранены. Это фиксированное
+линейное окно, а не доказательство границ функции или control-flow trace.
+Review существующего inbound отчёта выделил сохранённые входы, обнуление
+двух выходных destinations, helper calls, две записи результатов и
+передачу этих значений candidate constructor на двух alternatives. Это
+согласуется с metadata parameter names, но ABI binding не доказан этим
+отчётом отдельно; caller не задаёт read widths/endian/cursor/wire offsets.
+Точный pointer/metadata lookup завершён guard 0 / script 0: пять targets
+и пять single-exact GameFrameWork.JuFeng.SocketByte methods — ReadInt,
+ReadByte, ReadDouble, ReadBoolean, CopyIn. У CopyIn четыре параметра,
+у остальных ноль; return types остаются numeric runtime indices unresolved.
+Отдельный decode пяти grounded helper windows завершён guard 0 / exit 0.
+Все пять fully true/failure null: 44/37/44/35/77 инструкций, всего 237 /
+948 байт; отчёт 133779 байт совпал со status. Macro after false и
+closed_without_save true, strict gates сохранены. Следующий шаг —
+semantic review существующих helper/caller отчётов. Read widths/endian/
+cursor/wire offsets пока не установлены этим checkpoint. Brackets
+не доказывают function extent или runtime registration. Decoder и
+server47 route не установлены. Код приложения не менялся; результат
+297 тестов сохранён, повторного запуска полного набора не было.
 Live-совместимость, регион города и единицы щита остаются открытыми.
 Строгие проверки, ID-сессия и PlayerStore не менялись.
 

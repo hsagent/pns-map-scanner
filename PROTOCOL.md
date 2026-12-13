@@ -325,10 +325,62 @@ checks. Это fixed linear windows: control flow не прослеживалс�
 функций и полная семантика не установлены.
 
 Review существующего отчёта выявил object stores/calls у candidate ctor.
-Send slice не устанавливает receive-parser или wire layout. Следующий
-шаг — поиск прямых вызовов candidate ctor для выхода на входящую цепочку.
-Native identity остаётся candidate; decoder и связь серверного
-47-байтового заголовка с moduleId/cmd остаются неподтверждёнными.
+Send slice не устанавливает receive-parser или wire layout. Прямой BL scan
+затем нашёл четыре site и три candidate method. Точный metadata lookup
+завершён guard 0 / python 0: три метода, 11 параметров. Для входящей цепочки
+выбран GameFrameWork.JuFeng.SocketConnection.ParseResponse с параметрами
+srcBytes/dataAvailable/outDest/outCmd; остальные — Lua constructor и
+AppFrame.SimpleInstrSend. Metadata ownership подтверждён; native attribution
+по pointer brackets остаётся кандидатным, без доказательства function extent
+или runtime registration. Названия параметров сами по себе не задают wire.
+
+Первое фиксированное окно ParseResponse на 489 инструкций остановилось
+на combined instruction size/address gate. Wrapper exit 1; database opened
+и closed_without_save true, report_written и success false. Отчёт
+не создан. Отдельная диагностика установила первый отказ на индексе 89:
+decode length и insn.size — builtin int8, insn.ea — точный builtin int
+с запрошенным адресом; is_macro — builtin booltrue, canonical mnemonic MOV.
+Сбой вызван 8-байтовым macro result IDA: length_is_four и size_is_four
+false, остальные type/address predicates true. Строгий gate сохранён.
+Диагностический failure path ожидаем; decode_success false,
+closed_without_save true, listing или завершённого decode-отчёта нет.
+Индекс даёт вывод о 90 decode-вызовах и 89 предыдущих 4-byte gate passes,
+но отдельный call counter не записывался. Последующий v2 с macros disabled
+в текущей временной database остановился на report_byte_limit: report false,
+closed_without_save true; без completed report нет основания заявлять
+полный decode этого запуска.
+
+V3 после source/synthetic review завершён guard 0 / exit 0. Существующий
+отчёт проверен Python JSON exact integers: 489 из 489 инструкций, 1956
+decoded bytes, window_fully_decoded true, failure_offset null. Report bytes
+252877 совпали со status. Macro before/setter/after true/true/false;
+getter readback установил disabled, return setter не трактуется как успех
+или прежнее состояние. Изменена только текущая временная database,
+closed_without_save true; строгие 4-byte/address gates сохранены.
+Это completed fixed linear decode, без доказательства function extent
+или control flow. Review существующего inbound отчёта наблюдает
+retained inputs, zeroed output destinations, helper-result stores и
+передачу двух значений candidate Instruction constructor на alternatives.
+Metadata names согласуются с обычным instance-method ABI чтением, но
+этот отчёт отдельно ABI/IL2CPP binding не доказывает. Memory phrases,
+branch conditions, helper read widths/endian/cursor/wire offsets не угаданы.
+
+Точный pointer/metadata lookup завершён guard 0 / script 0: пять targets
+имеют по одному exact static slot. Это GameFrameWork.JuFeng.SocketByte
+ReadInt, ReadByte, ReadDouble, ReadBoolean и CopyIn. Только CopyIn
+имеет параметры: dataBytes/startIndex/bytesLength/dataPos, четыре суммарно.
+Return types — явно unresolved numeric runtimeTypeIndex, не type-definition
+indices или разрешённые названия типов. Отдельный decode пяти grounded
+helper windows завершён guard 0 / exit 0. Существующие JSON проверены
+Python exact integers: пять fully true/failure null, 44/37/44/35/77
+инструкций, суммарно 237 / 948 байт, report133779bytes совпал со status.
+Macro after false, closed_without_save true; strict4byte/EA gates
+и selected-byte readback сохранены. Semantic review existing helper/caller
+reports pending; этот decode checkpoint не заявляет read widths/endian/
+cursor/wire offsets. Candidate brackets — read bounds, не function extent,
+runtime registration или wire proof. Native identity
+остаётся candidate; decoder и связь серверного 47-байтового заголовка
+с moduleId/cmd остаются неподтверждёнными. Приложение не менялось.
 
 Последний полный набор — 297 тестов: 296 успешных, один Windows symlink
 skip, OK, exit 0; reader покрыт 54 synthetic tests. Пользовательское

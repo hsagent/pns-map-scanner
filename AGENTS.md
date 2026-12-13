@@ -114,9 +114,43 @@
   прошёл 78 synthetic checks. Линейные окна не задают границы функций
   или полную семантику, control flow не прослеживался. Review этих окон
   выявил object stores/calls у candidate ctor; send slice не устанавливает
-  receive-parser или wire layout. Следующий шаг — поиск прямых вызовов
-  candidate ctor для выхода на входящую цепочку. Native identity остаётся
-  candidate-only; decoder и server47 route неизвестны.
+  receive-parser или wire layout. Прямой BL scan затем нашёл четыре site
+  и три candidate method. Точный metadata lookup завершён guard 0 / python 0:
+  три метода, 11 параметров. Для входящей цепочки выбран
+  GameFrameWork.JuFeng.SocketConnection.ParseResponse с параметрами
+  srcBytes/dataAvailable/outDest/outCmd; другие кандидаты — Lua constructor
+  и AppFrame.SimpleInstrSend. Pointer brackets не доказывают границы функций
+  или runtime registration. Первое окно ParseResponse на 489 инструкций
+  остановилось на combined instruction size/address gate: wrapper exit 1,
+  report_written false, closed_without_save true. Отдельная диагностика
+  установила первый отказ на индексе 89: builtin int length/size равны 8,
+  адрес совпадает, is_macro true, canonical mnemonic MOV. Это 8-байтовый
+  macro result IDA, который строгий 4-байтовый gate правильно отклонил.
+  Диагностика завершилась ожидаемым failure path и closed_without_save true;
+  успешного decode/listing в диагностике нет. Затем v2 того же окна
+  с macros disabled остановился на report_byte_limit, отчёт не создан,
+  closed_without_save true; полного decode по этому запуску не заявлять.
+  V3 после source/synthetic review завершился guard 0 / exit 0: 489 из 489
+  инструкций, 1956 байт, window_fully_decoded true, failure_offset null.
+  Отчёт содержит 252877 байт; macro before/setter/after true/true/false,
+  closed_without_save true. Изменялось только состояние текущей временной
+  IDA database; строгие 4-byte/address gates сохранены. Review существующего
+  inbound отчёта выделил сохранённые входы, обнуление двух выходов, helper
+  calls, записи двух результатов и их передачу candidate constructor.
+  Это согласуется с metadata names, но ABI binding и wire offsets ещё
+  не доказаны. Точный pointer/metadata lookup затем завершён guard 0 /
+  script 0: пять targets, пять single-exact SocketByte methods — ReadInt,
+  ReadByte, ReadDouble, ReadBoolean, CopyIn; всего четыре параметра.
+  Return types остаются unresolved numeric runtime indices. Отдельный
+  decode пяти grounded helper windows завершён guard 0 / exit 0: все пять
+  fully true, failure null, 237 инструкций / 948 байт, отчёт 133779 байт.
+  Macro after false, closed_without_save true; strict gates сохранены.
+  Следующий шаг — semantic review существующих helper/caller отчётов;
+  read widths/endian/cursor/wire offsets пока не заявлять. Brackets
+  не границы функций.
+  Native identity остаётся
+  candidate-only; decoder и server47 route неизвестны. Код приложения
+  и последний результат 297 тестов не менялись.
   Нового захвата после семи исторических запусков не было.
   Новые outer_element_profile и map_context_profile показывают только типы
   outer.elemId/elemType и root.mapType/mapId/sid для полного unique city
