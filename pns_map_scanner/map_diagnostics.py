@@ -67,6 +67,25 @@ def _comparison(mapping: dict, field: str, expected: int, *, maximum: int) -> st
     return "match" if mapping[field] == expected else "mismatch"
 
 
+def _result_check(mapping: dict) -> str:
+    """Classify root.result against the grounded GameLuaCommand.FlyErrorCode predicate.
+
+    E-046 grounded CMP W19, #0 / CSET W0, EQ (int32 result == 0 -> true) and
+    TST W22, W19, LSR #31 (flyTxt && result < 0 -> error toast). Lua overrides
+    also return false on specific negative codes (-27, -55, -10002, -10003).
+    """
+    if "result" not in mapping:
+        return "absent"
+    value = mapping["result"]
+    if type(value) is not int:
+        return "invalid_type"
+    if not -(1 << 31) <= value <= _MAX_ANCHOR:
+        return "out_of_range"
+    if value == 0:
+        return "zero_success"
+    return "negative_error" if value < 0 else "positive_nonzero"
+
+
 def _unclassified_integer(mapping: dict, field: str) -> str:
     if field not in mapping:
         return "absent"
@@ -158,7 +177,7 @@ def describe_map_diagnostic(
     if map_type == "integer_unclassified":
         map_type = "world_map_candidate" if root["mapType"] == 0 else "other_integer"
     result = replace(
-        result, result_check=_unclassified_integer(root, "result"),
+        result, result_check=_result_check(root),
         map_type_check=map_type, root_map_id_check=_unclassified_integer(root, "mapId"),
         root_sid_check=("no_reference" if reference is None else
                         _comparison(root, "sid", reference.server_id, maximum=_MAX_ANCHOR)),

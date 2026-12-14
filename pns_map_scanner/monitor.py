@@ -17,6 +17,7 @@ from threading import Event, Thread
 from time import monotonic
 
 from .connections import capture_arguments, find_game_connection, find_game_connections
+from .schema import ShapeLimits
 from .stream import DiscoveryStream, DiscoveryStreamError, MAX_LINE_BYTES
 from .verification import read_city_reference
 
@@ -206,7 +207,12 @@ def main(argv: list[str] | None = None, *, _dedicated_host: bool = False) -> int
         if args.duration:
             command.extend(["-a", f"duration:{args.duration}"])
         reference = read_city_reference(sys.stdin.buffer) if args.verify_reference_stdin else None
-        stream = DiscoveryStream(connection, reference=reference)
+        monitor_limits = ShapeLimits(
+            max_body_bytes=512 * 1024,
+            max_nodes=32768,
+            max_array_items=512,
+        )
+        stream = DiscoveryStream(connection, reference=reference, limits=monitor_limits)
         reference = None
         _job = _create_capture_job()
         with tempfile.TemporaryDirectory(prefix="pns-map-schema-") as config_dir:
@@ -297,6 +303,9 @@ def main(argv: list[str] | None = None, *, _dedicated_host: bool = False) -> int
             stream.close()
             _emit({"status": "summary", "stop_reason": stop_reason, "records": stream.records,
                    "payload_bytes": stream.payload_bytes, "frames": stream.frames,
+                   "opaque_frames": stream.opaque_frames,
+                   "compressed_frames": stream.compressed_frames,
+                   "decompressed_frames": stream.decompressed_frames,
                    "accepted": stream.catalog.accepted, "rejected": stream.catalog.rejected,
                    "unique_shapes": len(stream.catalog.observations),
                    "evicted_shapes": stream.catalog.evicted, "pending_bytes": pending,

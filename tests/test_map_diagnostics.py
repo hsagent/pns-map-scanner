@@ -96,7 +96,7 @@ class MapDiagnosticTests(unittest.TestCase):
         self.assertEqual(result.player_id_check, "match")
         self.assertEqual(result.inner_server_check, "match")
         self.assertEqual(result.root_sid_check, "match")
-        self.assertEqual(result.result_check, "integer_unclassified")
+        self.assertEqual(result.result_check, "zero_success")
         self.assertEqual(result.map_type_check, "world_map_candidate")
         self.assertEqual(result.root_map_id_check, "integer_unclassified")
         self.assert_unconfirmed(result)
@@ -123,7 +123,7 @@ class MapDiagnosticTests(unittest.TestCase):
         for field in ("city_level_check", "elem_type_check", "elem_id_check",
                       "player_id_check", "inner_server_check", "root_sid_check"):
             self.assertEqual(getattr(result, field), "no_reference")
-        self.assertEqual(result.result_check, "integer_unclassified")
+        self.assertEqual(result.result_check, "zero_success")
         self.assertEqual(result.map_type_check, "world_map_candidate")
         self.assertEqual(result.root_map_id_check, "integer_unclassified")
         self.assert_unconfirmed(result)
@@ -135,13 +135,33 @@ class MapDiagnosticTests(unittest.TestCase):
         self.assertEqual(result.city_level_check, "no_reference")
         self.assertEqual(result.root_sid_check, "match")
 
-    def test_result_and_map_id_are_strict_unclassified_integers(self):
+    def test_result_matches_fly_error_code_predicate_and_map_id_stays_unclassified(self):
+        result_cases = (
+            (0, "zero_success"),
+            (-1, "negative_error"),
+            (-27, "negative_error"),
+            (-55, "negative_error"),
+            (-10002, "negative_error"),
+            (-10003, "negative_error"),
+            (-(1 << 31), "negative_error"),
+            (1, "positive_nonzero"),
+            (42, "positive_nonzero"),
+            ((1 << 31) - 1, "positive_nonzero"),
+            (1 << 31, "out_of_range"),
+            (-(1 << 31) - 1, "out_of_range"),
+            (1 << 80, "out_of_range"),
+        )
+        for value, expected in result_cases:
+            with self.subTest(field="result", value=value):
+                result = describe(body(entry(), root={"result": value}))
+                self.assertEqual(result.result_check, expected)
+                self.assert_unconfirmed(result)
+        for value in (0, -10003, 42, 1 << 80):
+            with self.subTest(field="mapId", value=value):
+                result = describe(body(entry(), root={"mapId": value}))
+                self.assertEqual(result.root_map_id_check, "integer_unclassified")
+                self.assert_unconfirmed(result)
         for field, output in (("result", "result_check"), ("mapId", "root_map_id_check")):
-            for value in (0, -10003, 42, 1 << 80):
-                with self.subTest(field=field, kind=type(value).__name__):
-                    result = describe(body(entry(), root={field: value}))
-                    self.assertEqual(getattr(result, output), "integer_unclassified")
-                    self.assert_unconfirmed(result)
             for value in (False, True, 0.0, "0", None, [], {}):
                 with self.subTest(field=field, kind=type(value).__name__):
                     result = describe(body(entry(), root={field: value}))

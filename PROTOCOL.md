@@ -817,3 +817,31 @@ handler_success/context_authority=unconfirmed, move missing_context.
 GUI/БД импорт не выполнялся; private reference передан только stdin.
 Следующий шаг — отдельно scoped статическая проверка FlyErrorCode;
 потом enter context, identity/region/shield и правила допуска в хранилище.
+
+## FlyErrorCode predicate и zlib-сжатие кадров — E-044—E-047
+
+14 декабря 2026 выполнены четыре отдельно ограниченных offline-шага (`case-guard` exit 0):
+
+- **E-044:** двухслотовое RELA-разрешение в закреплённом заголовке `Assembly-CSharp.dll`
+  дало `GameLuaCommand.FlyErrorCode` (`slot 3631` -> `VA 22103840`) и
+  `GameLuaCommand.FlyErrorCodeByCustomMid` (`slot 3632` -> `VA 22103852`).
+- **E-045—E-046:** ограниченное линейное декодирование в IDALib (`closed_without_save: true`)
+  показало, что обе обёртки переходят в `VA 22102228`, где:
+  - проверка показа текста ошибки: `TST W22, W19, LSR #31` (`flyTxt != 0 && result < 0`);
+  - итоговый предикат возврата: `CMP W19, #0` + `CSET W0, EQ` (`int32(result) == 0` -> `true`,
+    любое ненулевое значение -> `false`).
+  Вместе с Lua-переопределениями (`-10003` в `MapCommand`; `-27`, `-55`, `-10002` в
+  `WorldmapCommand`) это задаёт числовую классификацию `result_check`: `zero_success`,
+  `negative_error`, `positive_nonzero`, `out_of_range`.
+- **E-046—E-047:** в `SocketConnection.ParseResponse` байт заголовка `header[42]`
+  читается через `SocketByte.ReadBoolean` и проверяется `TBZ W28, #0`; при `bit 0 == 1`
+  вызывается конструктор `zlib.ZOutputStream(MemoryStream)` (`VA 47111144`, `bufsize = 4096`,
+  `compress = false`, `ZStream.inflateInit()`), подтверждённый типами `zlib.ZOutputStream`,
+  `zlib.ZStream`, `zlib.Inflate` в метаданных. Это соответствует стандартному потоку
+  RFC 1950 `zlib` (`wbits = 15`).
+- **Обновление декодера и монитора:** `framing.py` поддерживает безопасную ограниченную
+  распаковку RFC 1950 `zlib` при `header[42] & 1 == 1`; `stream.py` синхронизируется и на
+  сжатых начальных кадрах; `monitor.py` выводит `opaque_frames`, `compressed_frames`,
+  `decompressed_frames` в `summary` и использует расширенные ограниченные лимиты
+  (`512 KiB`, `512` элементов массива, `32768` узлов) для крупных ответов карты.
+  `handler_success` и `context_authority` остаются `unconfirmed` до живого наблюдения `19/4`.

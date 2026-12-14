@@ -750,3 +750,33 @@ Numeric conversion 40403688/40404104/40404912 и copy-like 41058468
 на другие targets и могут сканировать всю таблицу. После отдельного scope,
 source review, synthetic checks и guard0 — два слота, затем отдельное
 ограниченное окно метода. До нового live run — fresh inventory и точный scope.
+
+## FlyErrorCode и сжатие кадров ParseResponse — 14 декабря 2026 (E-044—E-047)
+
+- **E-044 (two-slot RELA lookup):** в закреплённом заголовке модуля `Assembly-CSharp.dll`
+  разрешены только слоты `3631` (`GameLuaCommand.FlyErrorCode` -> `VA 22103840`)
+  и `3632` (`GameLuaCommand.FlyErrorCodeByCustomMid` -> `VA 22103852`) без
+  пересканирования таблицы.
+- **E-045—E-046 (IDALib bounded decode):** оба слота переходят на общую цель
+  `VA 22102228`, где итоговое возвращаемое значение вычисляется как
+  `CMP W19, #0` + `CSET W0, EQ` (`int32(result) == 0` -> `true`, ненулевое ->
+  `false`; всплывающее уведомление вызывается только при `flyTxt != 0` и
+  `result < 0`, а Lua-переопределения дополнительно возвращают `false` для
+  отрицательных кодов `-27`, `-55`, `-10002`, `-10003`).
+- **E-046—E-047 (сжатие тела в `SocketConnection.ParseResponse`):** подтверждено,
+  что при установленном флаге сжатия (`header[42] & 1 == 1`) клиент распаковывает
+  тело кадра через `zlib.ZOutputStream(MemoryStream)` (RFC 1950 `zlib`, `wbits=15`).
+  Ранее такие кадры (включая крупные ответы `19/4` `ENTER_ASSIGN_MAP`)
+  отбрасывались декодером как `opaque_frames` без отражения в сводке монитора.
+- **Обновление `pns_map_scanner`:** добавлена ограниченная потоковая распаковка
+  RFC 1950 `zlib` в `framing.py` (с защитой от zip-bomb и мусорного хвоста),
+  поддержка сжатых кадров при начальной синхронизации `stream.py`, счётчики
+  `opaque_frames`/`compressed_frames`/`decompressed_frames` в `monitor.py` и
+  классификация `result_check` (`zero_success`, `negative_error`,
+  `positive_nonzero`, `out_of_range`) в `map_diagnostics.py`. Статусы
+  `handler_success` и `context_authority` остаются `unconfirmed` до отдельной
+  живой проверки входа на карту (`19/4` + `root.sid`).
+- **Тесты:** 346/346 unit-тестов (`OK`, 1 Windows symlink skip). Следующий шаг —
+  отдельно согласованный пассивный live run (выход в город и повторный вход на
+  карту мира) для наблюдения распакованного `19/4` (`ENTER_ASSIGN_MAP`), `root.sid`
+  и единиц поля `shieldEnd`.

@@ -329,20 +329,22 @@ deadline сработал штатно, внешний watchdog не понад�
 enter и числовая success policy не проверены. Независимый result review PASS.
 
 Offline patch E-042 добавил pure same-entry модуль map_diagnostics
-и передачу диагностики через stream/monitor. Поля сравниваются внутри
-одной записи; handler_success и context_authority остаются unconfirmed,
-поскольку числовое значение успеха неизвестно. Route kinds 19/4, 19/5, 801/1,
-801/2 остаются кандидатами, контекст и импорт в GUI/БД не устанавливаются.
-Далее — подтверждение success policy, затем отдельный live scope и fresh
-inventory для намеренных enter+move с private stdin. Identity, регион,
+и передачу диагностики через stream/monitor. В E-044—E-047 по локальному
+образцу клиента установлены числовой предикат `GameLuaCommand.FlyErrorCode`
+(`int32(result) == 0` -> успех, ненулевое -> ошибка; `result_check` теперь
+возвращает `zero_success` / `negative_error` / `positive_nonzero` / `out_of_range`)
+и формат сжатия тела кадра в `SocketConnection.ParseResponse` (`header[42] & 1 == 1`
+-> RFC 1950 `zlib.ZOutputStream`, `wbits=15`). В `framing.py`, `stream.py` и
+`monitor.py` добавлена безопасная ограниченная потоковая распаковка `zlib` и
+счётчики `opaque_frames` / `compressed_frames` / `decompressed_frames`.
+`handler_success` и `context_authority` остаются `unconfirmed` до отдельной
+живой проверки входа на карту (`19/4` + `root.sid`). Identity, регион,
 единицы щита и условия импорта в БД остаются открытыми.
 
 ## Проверка
 
-Текущая финальная версия same-entry diagnostics прошла независимый
-source review PASS и 78 focused tests: 29 comparator, 27 stream,
-22 monitor. Полный набор завершился: **342 теста за 2.097 секунды,
-OK, exit 0**; 341 выполнен, один Windows symlink skip.
+Текущая версия (после E-047) включает 346 синтетических тестов:
+**346 тестов, OK, exit 0** (345 выполнены, один Windows symlink skip).
 Проверки пакета: routing 221/221, verify-routing-coherence и smoke — PASS.
 
 На историческом checkpoint E-040 13 декабря 2026 полный набор завершился:

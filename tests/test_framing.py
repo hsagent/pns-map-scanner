@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import unittest
+import zlib
 
 from pns_map_scanner.framing import (
-    CandidateEnvelopeDecoder, CandidateFramingError, CandidateRoute, parse_candidate_header,
+    CandidateEnvelopeDecoder, CandidateFramingError, CandidateRoute,
+    decompress_candidate_body, parse_candidate_header,
 )
 
 
-def _frame(body: bytes, *, module_id: int = 0, command_id: int = 0) -> bytes:
+def _frame(
+    body: bytes, *, module_id: int = 0, command_id: int = 0, compressed: bool = False,
+) -> bytes:
     header = bytearray(47)
     header[:2] = b"\x80 "
     header[4:8] = (len(body) + 39).to_bytes(4, "big")
@@ -15,6 +19,7 @@ def _frame(body: bytes, *, module_id: int = 0, command_id: int = 0) -> bytes:
     header[12:16] = (0x55667788).to_bytes(4, "big")
     header[16:20] = module_id.to_bytes(4, "big")
     header[20:24] = command_id.to_bytes(4, "big")
+    header[42] = 1 if compressed else 0
     header[43:47] = len(body).to_bytes(4, "big")
     return bytes(header) + body
 
@@ -249,10 +254,50 @@ class CandidateEnvelopeDecoderTests(unittest.TestCase):
         self.assertEqual(decoder.pending_bytes, 0)
 
     def test_limit_configuration_rejects_zero_negative_bool_and_nonintegers(self) -> None:
-        for name in ("max_body_bytes", "max_chunk_bytes", "max_frames_per_feed"):
+        for name in ("max_body_bytes", "max_chunk_bytes", "max_frames_per_feed", "max_decompressed_bytes"):
             for value in (0, -1, True, 1.5, "10"):
                 with self.subTest(name=name, value=value):
                     with self.assertRaisesRegex(ValueError, "^Candidate framing limits must be positive integers$"):
                         CandidateEnvelopeDecoder(**{name: value})
         with self.assertRaisesRegex(ValueError, "^Candidate body limit exceeds the length field$"):
             CandidateEnvelopeDecoder(max_body_bytes=1 << 32)
+
+    def test_zlib_compressed_frame_is_decompressed_and_routed_across_splits(self) -> None:
+        raw_body = b'{"result":0,"sid":17,"content":[{"x":1,"y":2}]}'
+        compressed_body = zlib.compress(raw_body)
+        frame = _frame(compressed_body, module_id=19, command_id=4, compressed=True)
+        header = parse_candidate_header(frame[:47], max_body_bytes=1024)
+        self.assertTrue(header.compressed)
+        for boundary in (1, 42, 43, 47, len(frame) - 1):
+            with self.subTest(boundary=boundary):
+                decoder = CandidateEnvelopeDecoder()
+                self.assertEqual(decoder.feed_routed(frame[:boundary]), ())
+                result = decoder.feed_routed(frame[boundary:])
+                self.assertEqual(len(result), 1)
+                self.assertEqual(result[0].body, raw_body)
+                self.assertEqual((result[0].route.module_id, result[0].route.command_id), (19, 4))
+                self.assertEqual(decoder.compressed_frames, 1)
+                self.assertEqual(decoder.decompressed_frames, 1)
+                self.assertEqual(decoder.opaque_frames, 0)
+                decoder.reset()
+                self.assertEqual(decoder.compressed_frames, 0)
+                self.assertEqual(decoder.decompressed_frames, 0)
+
+    def test_compressed_oversized_malformed_or_trailing_bodies_become_opaque(self) -> None:
+        oversized = zlib.compress(b'{"pad":"' + b'a' * 2048 + b'"}')
+        malformed = b'\x78\x9cnot-valid-zlib'
+        trailing = zlib.compress(b'{"ok":true}') + b'trailing'
+        non_json = zlib.compress(b'plain text body')
+        decoder = CandidateEnvelopeDecoder(max_decompressed_bytes=128)
+        for payload in (oversized, malformed, trailing, non_json):
+            self.assertEqual(
+                decoder.feed_routed(_frame(payload, module_id=19, command_id=4, compressed=True)),
+                (),
+            )
+        self.assertEqual(decoder.compressed_frames, 4)
+        self.assertEqual(decoder.decompressed_frames, 0)
+        self.assertEqual(decoder.opaque_frames, 4)
+        self.assertFalse(decoder.failed)
+        self.assertIsNone(decompress_candidate_body(b"", max_decompressed_bytes=128))
+        with self.assertRaises(ValueError):
+            decompress_candidate_body(b"x", max_decompressed_bytes=0)

@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import asdict, fields
 import unittest
 import json
+import zlib
 
 from pns_map_scanner.connections import GameConnection
 from pns_map_scanner.stream import DiscoveryStream, DiscoveryStreamError, parse_payload_line
@@ -97,7 +98,7 @@ class DiscoveryStreamTests(unittest.TestCase):
         self.assertIsNone(event.verification)
         diagnostic = event.map_diagnostic
         self.assertEqual(diagnostic.status, "no_reference")
-        self.assertEqual(diagnostic.result_check, "integer_unclassified")
+        self.assertEqual(diagnostic.result_check, "zero_success")
         self.assertEqual(diagnostic.root_sid_check, "no_reference")
         self.assertEqual(diagnostic.context_authority, "unconfirmed")
         stream.close()
@@ -403,3 +404,28 @@ class DiscoveryStreamTests(unittest.TestCase):
             with self.subTest(size=len(value)):
                 with self.assertRaisesRegex(ValueError, "^Invalid capture line$"):
                     parse_payload_line(value)
+
+    def test_initial_sync_and_counters_survive_close_for_compressed_enter_frame(self):
+        raw_body = json.dumps({
+            "result": 0, "mapType": 0, "mapId": 1, "sid": 17, "content": [],
+        }).encode("utf-8")
+        compressed = zlib.compress(raw_body)
+        header = bytearray(47)
+        header[:2] = b"\x80 "
+        header[4:8] = (len(compressed) + 39).to_bytes(4, "big")
+        header[16:20] = (19).to_bytes(4, "big")
+        header[20:24] = (4).to_bytes(4, "big")
+        header[42] = 1
+        header[43:47] = len(compressed).to_bytes(4, "big")
+        stream = make_stream()
+        events = stream.add_line_events(line(100, b"junk-prefix" + bytes(header) + compressed))
+        self.assertEqual(len(events), 1)
+        self.assertEqual(stream.skipped_prefix_bytes, len(b"junk-prefix"))
+        self.assertEqual(events[0].route.module_id, 19)
+        self.assertEqual(events[0].route.command_id, 4)
+        self.assertEqual(events[0].map_diagnostic.route_kind, "worldmap_enter")
+        self.assertEqual(events[0].map_diagnostic.result_check, "zero_success")
+        stream.close()
+        self.assertEqual(stream.compressed_frames, 1)
+        self.assertEqual(stream.decompressed_frames, 1)
+        self.assertEqual(stream.opaque_frames, 0)

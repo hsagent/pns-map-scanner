@@ -9,10 +9,11 @@ import re
 
 from .connections import GameConnection
 from .framing import (
-    CandidateEnvelopeDecoder, CandidateFramingError, CandidateRoute, parse_candidate_header,
+    CandidateEnvelopeDecoder, CandidateFramingError, CandidateRoute,
+    decompress_candidate_body, parse_candidate_header,
 )
 from .map_diagnostics import MapDiagnostic, describe_map_diagnostic
-from .schema import JsonShape, ShapeCatalog, describe_json_body
+from .schema import JsonShape, ShapeCatalog, ShapeLimits, describe_json_body
 from .verification import CityReference, CityVerification, CityVerificationSession
 
 
@@ -86,22 +87,30 @@ class DiscoveryStream:
         self, connection: GameConnection, *, max_pending_bytes: int = 256 * 1024,
         max_segments: int = 128, max_prefix_bytes: int = 4096,
         reference: CityReference | None = None,
+        limits: ShapeLimits = ShapeLimits(),
     ) -> None:
         for limit in (max_pending_bytes, max_segments, max_prefix_bytes):
             if type(limit) is not int or limit <= 0:
                 raise ValueError("Stream limits must be positive integers")
+        if not isinstance(limits, ShapeLimits):
+            raise ValueError("Invalid schema limits")
         self._connection = connection
         self._closed = False
         if reference is not None and not isinstance(reference, CityReference):
             raise ValueError("Invalid city reference")
+        self._limits = limits
         self._reference_city = reference
-        self._verification_session = CityVerificationSession(reference) if reference is not None else None
+        self._verification_session = (
+            CityVerificationSession(reference) if reference is not None else None
+        )
         self._events: tuple[DiscoveryEvent, ...] = ()
         self.max_pending_bytes = max_pending_bytes
         self.max_segments = max_segments
         self.max_prefix_bytes = max_prefix_bytes
-        self.catalog = ShapeCatalog()
-        self._decoder = CandidateEnvelopeDecoder()
+        self.catalog = ShapeCatalog(limits=limits)
+        self._decoder = CandidateEnvelopeDecoder(
+            max_decompressed_bytes=max(512 * 1024, limits.max_body_bytes),
+        )
         self._history = b""
         self._history_start = 0
         self._history_limit = self._decoder.max_body_bytes + self._decoder.HEADER_BYTES
@@ -111,6 +120,7 @@ class DiscoveryStream:
         self.failed = False
         self.records = self.payload_bytes = self.skipped_prefix_bytes = 0
         self.frames = 0
+        self.opaque_frames = self.compressed_frames = self.decompressed_frames = 0
 
     @property
     def connection(self) -> GameConnection:
@@ -185,7 +195,16 @@ class DiscoveryStream:
             if len(data) < end:
                 # Do not promote a later nested header out of this partial body.
                 return None
-            if describe_json_body(data[offset + self._decoder.HEADER_BYTES:end]).error is None:
+            raw_body = data[offset + self._decoder.HEADER_BYTES:end]
+            candidate_body = (
+                decompress_candidate_body(
+                    raw_body, max_decompressed_bytes=self._decoder.max_decompressed_bytes,
+                )
+                if header.compressed else raw_body
+            )
+            if candidate_body is not None and describe_json_body(
+                candidate_body, limits=self._limits,
+            ).error is None:
                 return offset
             # A whole opaque envelope is not a search region for nested frames.
             offset = end
@@ -262,12 +281,15 @@ class DiscoveryStream:
             self._history = (self._history + joined)[-self._history_limit:]
             self._history_start = self._next - len(self._history)
             self.frames += len(bodies)
+            self.opaque_frames = self._decoder.opaque_frames
+            self.compressed_frames = self._decoder.compressed_frames
+            self.decompressed_frames = self._decoder.decompressed_frames
             for routed in bodies:
                 shape = self.catalog.observe(routed.body)
                 verification = (self._verification_session.verify(routed.body)
                                 if self._verification_session is not None else None)
                 diagnostic = describe_map_diagnostic(
-                    routed.route, routed.body, self._reference_city,
+                    routed.route, routed.body, self._reference_city, limits=self._limits,
                 )
                 events.append(DiscoveryEvent(
                     routed.route, shape, verification,

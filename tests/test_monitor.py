@@ -8,6 +8,7 @@ import tempfile
 from threading import Event
 import unittest
 from unittest.mock import patch
+import zlib
 
 from pns_map_scanner.connections import GameConnection
 from pns_map_scanner.monitor import capture_environment, main, parser
@@ -17,7 +18,9 @@ INTERFACE = r"\Device\NPF_{01234567-89ab-cdef-0123-456789abcdef}"
 CONNECTION = GameConnection("192.0.2.10", 50000, "198.51.100.10", 8013, 1)
 
 
-def envelope(body: bytes, *, module_id: int = 0, command_id: int = 0) -> bytes:
+def envelope(
+    body: bytes, *, module_id: int = 0, command_id: int = 0, compressed: bool = False,
+) -> bytes:
     header = bytearray(47)
     header[:2] = b"\x80 "
     header[4:8] = (len(body) + 39).to_bytes(4, "big")
@@ -25,6 +28,7 @@ def envelope(body: bytes, *, module_id: int = 0, command_id: int = 0) -> bytes:
     header[12:16] = (0x55667788).to_bytes(4, "big")
     header[16:20] = module_id.to_bytes(4, "big")
     header[20:24] = command_id.to_bytes(4, "big")
+    header[42] = 1 if compressed else 0
     header[43:47] = len(body).to_bytes(4, "big")
     return bytes(header) + body
 
@@ -516,3 +520,34 @@ class MonitorTests(unittest.TestCase):
             with patch("sys.stdout", StringIO()):
                 self.assertEqual(main(["--listen"]), 2)
         create_job.assert_not_called()
+
+    def test_monitor_decompresses_zlib_worldmap_enter_and_reports_summary_counters(self):
+        reference = dict(server_id=17, x=123, y=456, city_level=22, player_name="SyntheticSecret")
+        raw_enter = json.dumps({
+            "result": 0, "mapType": 0, "mapId": 1, "sid": 17,
+            "content": [{
+                "x": 123, "y": 456, "elemType": 2, "elemId": 987654321,
+                "content": {"cityLevel": 22, "playerName": "SyntheticSecret"},
+            }],
+        }).encode("utf-8")
+        compressed_frame = envelope(zlib.compress(raw_enter), module_id=19, command_id=4, compressed=True)
+        opaque_frame = envelope(b"opaque-binary-body", module_id=99, command_id=1, compressed=False)
+        data = capture_line(compressed_frame + opaque_frame, sequence=100)
+        result, output, _, _ = self.invoke(
+            data, extra=("--verify-reference-stdin",),
+            reference_input=json.dumps(reference).encode("utf-8") + b"\n",
+        )
+        self.assertEqual(result, 0)
+        messages = [json.loads(line) for line in output.splitlines()]
+        diag = next(m for m in messages if m["status"] == "map_diagnostic")["diagnostic"]
+        self.assertEqual(diag["route_kind"], "worldmap_enter")
+        self.assertEqual(diag["result_check"], "zero_success")
+        self.assertEqual(diag["root_sid_check"], "match")
+        self.assertEqual(diag["status"], "unique_name_xy")
+        summary = messages[-1]
+        self.assertEqual(summary["status"], "summary")
+        self.assertEqual(summary["frames"], 1)
+        self.assertEqual(summary["compressed_frames"], 1)
+        self.assertEqual(summary["decompressed_frames"], 1)
+        self.assertEqual(summary["opaque_frames"], 1)
+        self.assertNotIn("SyntheticSecret", output)

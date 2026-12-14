@@ -9,6 +9,7 @@ does not perform TCP reassembly, find boundaries, or recover after gaps.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import zlib
 
 
 CANDIDATE_HEADER_BYTES = 47
@@ -45,6 +46,34 @@ class RoutedBody:
 class _CandidateHeader:
     body_size: int
     route: CandidateRoute
+    compressed: bool = False
+
+
+def decompress_candidate_body(
+    body: bytes, *, max_decompressed_bytes: int,
+) -> bytes | None:
+    """Safely inflate one RFC 1950 zlib-compressed candidate body.
+
+    Grounded by SocketConnection.ParseResponse (header[42] & 1 == 1 ->
+    zlib.ZOutputStream(MemoryStream) with ZStream.inflateInit()). Enforces a
+    strict streaming output cap and rejects malformed or trailing data.
+    """
+    if type(max_decompressed_bytes) is not int or max_decompressed_bytes <= 0:
+        raise ValueError("Candidate decompressed body limit must be a positive integer")
+    if not isinstance(body, bytes) or not body:
+        return None
+    decompressor = zlib.decompressobj(wbits=15)
+    try:
+        output = decompressor.decompress(body, max_decompressed_bytes + 1)
+        if len(output) > max_decompressed_bytes or decompressor.unconsumed_tail:
+            return None
+        remaining = max_decompressed_bytes - len(output)
+        tail = decompressor.flush(remaining + 1)
+        if not decompressor.eof or decompressor.unused_data or len(tail) > remaining:
+            return None
+    except zlib.error:
+        return None
+    return output + tail
 
 
 def parse_candidate_header(
@@ -70,7 +99,8 @@ def parse_candidate_header(
         raise CandidateFramingError("Candidate body exceeds the byte limit")
     route = CandidateRoute(int.from_bytes(header[16:20], "big"),
                            int.from_bytes(header[20:24], "big"))
-    return _CandidateHeader(body_size, route)
+    compressed = bool(header[42] & 1)
+    return _CandidateHeader(body_size, route, compressed)
 
 
 class CandidateEnvelopeDecoder:
@@ -92,8 +122,9 @@ class CandidateEnvelopeDecoder:
         max_body_bytes: int = 64 * 1024,
         max_chunk_bytes: int = 256 * 1024,
         max_frames_per_feed: int = 128,
+        max_decompressed_bytes: int = 512 * 1024,
     ) -> None:
-        for value in (max_body_bytes, max_chunk_bytes, max_frames_per_feed):
+        for value in (max_body_bytes, max_chunk_bytes, max_frames_per_feed, max_decompressed_bytes):
             if type(value) is not int or value <= 0:
                 raise ValueError("Candidate framing limits must be positive integers")
         if max_body_bytes > (1 << 32) - 40:
@@ -101,6 +132,7 @@ class CandidateEnvelopeDecoder:
         self.max_body_bytes = max_body_bytes
         self.max_chunk_bytes = max_chunk_bytes
         self.max_frames_per_feed = max_frames_per_feed
+        self.max_decompressed_bytes = max_decompressed_bytes
         self.reset()
 
     def reset(self) -> None:
@@ -108,6 +140,8 @@ class CandidateEnvelopeDecoder:
         self._buffer = bytearray()
         self._failed = False
         self._opaque_frames = 0
+        self._compressed_frames = 0
+        self._decompressed_frames = 0
 
     @property
     def failed(self) -> bool:
@@ -120,6 +154,14 @@ class CandidateEnvelopeDecoder:
     @property
     def opaque_frames(self) -> int:
         return self._opaque_frames
+
+    @property
+    def compressed_frames(self) -> int:
+        return self._compressed_frames
+
+    @property
+    def decompressed_frames(self) -> int:
+        return self._decompressed_frames
 
     def _fail(self, reason: str) -> None:
         self._buffer.clear()
@@ -149,6 +191,8 @@ class CandidateEnvelopeDecoder:
         cursor = 0
         frames = 0
         opaque_frames = 0
+        compressed_frames = 0
+        decompressed_frames = 0
         while cursor < len(self._buffer):
             available = len(self._buffer) - cursor
             if self._buffer[cursor] < 128:
@@ -173,7 +217,17 @@ class CandidateEnvelopeDecoder:
             if frames > self.max_frames_per_feed:
                 self._fail("Candidate frame count exceeds the feed limit")
             body = bytes(self._buffer[cursor + self.HEADER_BYTES:end])
-            if body.lstrip(self._WHITESPACE).startswith((b"{", b"[")):
+            if header.compressed:
+                compressed_frames += 1
+                decompressed = decompress_candidate_body(
+                    body, max_decompressed_bytes=self.max_decompressed_bytes,
+                )
+                if decompressed is not None and decompressed.lstrip(self._WHITESPACE).startswith((b"{", b"[")):
+                    decompressed_frames += 1
+                    bodies.append(RoutedBody(header.route, decompressed))
+                else:
+                    opaque_frames += 1
+            elif body.lstrip(self._WHITESPACE).startswith((b"{", b"[")):
                 bodies.append(RoutedBody(header.route, body))
             else:
                 opaque_frames += 1
@@ -181,4 +235,6 @@ class CandidateEnvelopeDecoder:
         if cursor:
             del self._buffer[:cursor]
         self._opaque_frames += opaque_frames
+        self._compressed_frames += compressed_frames
+        self._decompressed_frames += decompressed_frames
         return tuple(bodies)
