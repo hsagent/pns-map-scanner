@@ -131,7 +131,11 @@ class ScannerWindow(QMainWindow):
         self.navigation.setCurrentRow(2)
         self._restore_settings()
         saved_source = self._setting("source_path", "")
-        self.set_source_path(source if source is not None else saved_source, persist=False)
+        initial_source = source if source is not None else saved_source
+        self.set_source_path(initial_source, persist=False)
+        if source is not None:
+            self.show_legacy_source.setChecked(True)
+        self._sync_active_database_widgets()
         self._load_page()
 
     @staticmethod
@@ -153,6 +157,14 @@ class ScannerWindow(QMainWindow):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.addWidget(self._label("Наблюдение за данными карты", heading=True))
+
+        active_db_group = QGroupBox("Рабочая база данных сканера")
+        active_db_row = QHBoxLayout(active_db_group)
+        self.active_db_edit = QLineEdit()
+        self.active_db_edit.setReadOnly(True)
+        active_db_row.addWidget(self.active_db_edit, 1)
+        active_db_row.addWidget(self._button("Сменить базу…", self._choose_active_database))
+        layout.addWidget(active_db_group)
 
         live_group = QGroupBox("Пассивный захват трафика карты (19/4 → 19/5 → 19/6)")
         live_layout = QGridLayout(live_group)
@@ -195,18 +207,24 @@ class ScannerWindow(QMainWindow):
         live_layout.setColumnStretch(1, 1)
         layout.addWidget(live_group)
 
-        legacy_group = QGroupBox("Наблюдение за внешней базой (только чтение)")
-        legacy_layout = QVBoxLayout(legacy_group)
+        self.show_legacy_source = QCheckBox("Дополнительно: наблюдение за внешней PlayersDB.db старого сканера")
+        self.show_legacy_source.setChecked(False)
+        layout.addWidget(self.show_legacy_source)
+
+        self.legacy_group = QGroupBox("Наблюдение за внешней базой (только чтение)")
+        self.legacy_group.setVisible(False)
+        self.show_legacy_source.toggled.connect(self.legacy_group.setVisible)
+        legacy_layout = QVBoxLayout(self.legacy_group)
         legacy_layout.addWidget(self._label(
-            "Выберите базу существующего сканера. Данные читаются из неё каждые 3 секунды "
-            "и сохраняются в отдельную базу этого приложения. Исходный файл остаётся без изменений."
+            "Выберите базу существующего стороннего сканера. Данные читаются из неё каждые 3 секунды "
+            "и сохраняются в рабочую базу этого приложения. Исходный файл остаётся без изменений."
         ))
         source_row = QHBoxLayout()
         self.source_path_edit = QLineEdit()
         self.source_path_edit.setReadOnly(True)
-        self.source_path_edit.setPlaceholderText("База-источник не выбрана")
+        self.source_path_edit.setPlaceholderText("Внешняя база старого сканера не выбрана")
         source_row.addWidget(self.source_path_edit, 1)
-        source_row.addWidget(self._button("Выбрать базу…", self._choose_source))
+        source_row.addWidget(self._button("Выбрать внешнюю базу…", self._choose_source))
         legacy_layout.addLayout(source_row)
         actions = QHBoxLayout()
         self.watch_button = self._button("Наблюдать за базой", self._toggle_watch, primary=True)
@@ -217,7 +235,7 @@ class ScannerWindow(QMainWindow):
         legacy_layout.addLayout(actions)
         self.watch_status = self._label("Наблюдение остановлено.")
         legacy_layout.addWidget(self.watch_status)
-        layout.addWidget(legacy_group)
+        layout.addWidget(self.legacy_group)
 
         self.import_log = QPlainTextEdit()
         self.import_log.setReadOnly(True)
@@ -249,6 +267,8 @@ class ScannerWindow(QMainWindow):
         layout = QVBoxLayout(page)
         header = QHBoxLayout()
         header.addWidget(self._label("Поиск игроков в базе", heading=True), 1)
+        self.active_db_label = self._label("")
+        header.addWidget(self.active_db_label)
         self.show_filters = QCheckBox("Показать фильтры")
         self.show_filters.setChecked(True)
         header.addWidget(self.show_filters)
@@ -474,6 +494,88 @@ class ScannerWindow(QMainWindow):
         if hasattr(self, "settings_plan_label"):
             self.settings_plan_label.setText(text)
 
+    def _default_database_dir(self) -> str:
+        store_path = getattr(self.store, "path", None)
+        if store_path is not None:
+            return str(Path(store_path).resolve().parent)
+        return str(Path(__file__).resolve().parent.parent)
+
+    def _is_active_database(self, path: str | Path) -> bool:
+        store_path = getattr(self.store, "path", None)
+        if store_path is None:
+            return False
+        try:
+            cand = Path(path).expanduser().resolve()
+            curr = Path(store_path).expanduser().resolve()
+            return cand == curr or (cand.exists() and curr.exists() and cand.samefile(curr))
+        except OSError:
+            return False
+
+    def _sync_active_database_widgets(self) -> None:
+        store_path = getattr(self.store, "path", None)
+        full_text = str(Path(store_path).resolve()) if store_path is not None else ""
+        if hasattr(self, "active_db_edit"):
+            self.active_db_edit.setText(full_text)
+        if hasattr(self, "db_path_edit"):
+            self.db_path_edit.setText(full_text)
+        if hasattr(self, "active_db_label"):
+            if full_text:
+                self.active_db_label.setText(f"База: {Path(full_text).name}")
+                self.active_db_label.setToolTip(full_text)
+            else:
+                self.active_db_label.setText("")
+                self.active_db_label.setToolTip("")
+
+    def switch_database(self, destination: str | Path) -> bool:
+        target = Path(destination).expanduser().resolve()
+        if self._is_active_database(target):
+            self._sync_active_database_widgets()
+            self._load_page()
+            return True
+        source_text = self.source_path_edit.text().strip()
+        if source_text:
+            try:
+                src_resolved = Path(source_text).expanduser().resolve()
+                if src_resolved == target or (src_resolved.exists() and target.exists() and src_resolved.samefile(target)):
+                    QMessageBox.warning(
+                        self, "Рабочая база сканера",
+                        "Нельзя выбрать внешнюю базу-источник в качестве рабочей базы сканера.",
+                    )
+                    return False
+            except OSError:
+                pass
+        try:
+            new_store = PlayerStore(target)
+            new_store.initialize()
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            QMessageBox.warning(
+                self, "Рабочая база сканера",
+                f"Не удалось открыть или создать базу сканера:\n{exc}\n\n"
+                "Для переноса записей из старой PlayersDB.db используйте кнопку «Импорт базы…».",
+            )
+            return False
+        self.poll_timer.stop()
+        self.stop_live_monitor()
+        self.watch_button.setText("Наблюдать за базой")
+        self.watch_status.setText("Наблюдение остановлено.")
+        self.store = new_store
+        self._offset = 0
+        self._sync_active_database_widgets()
+        self._load_page()
+        return True
+
+    def _choose_active_database(self) -> bool:
+        store_path = getattr(self.store, "path", None)
+        initial = str(Path(store_path).resolve()) if store_path is not None else str(Path(self._default_database_dir()) / "players.db")
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Выбрать рабочую базу сканера", initial,
+            "SQLite (*.db *.sqlite *.sqlite3);;Все файлы (*)",
+            options=QFileDialog.Option.DontConfirmOverwrite,
+        )
+        if path:
+            return self.switch_database(path)
+        return False
+
     def set_source_path(self, path: str | Path | None, *, persist: bool = True) -> None:
         self.poll_timer.stop()
         self.watch_button.setText("Наблюдать за базой")
@@ -486,8 +588,13 @@ class ScannerWindow(QMainWindow):
                 self.watch_status.setText("Путь выбран, но сохранить настройку не удалось.")
 
     def _choose_source(self) -> bool:
-        path, _ = QFileDialog.getOpenFileName(self, "Выбрать базу игроков", self.source_path_edit.text(), "SQLite (*.db *.sqlite *.sqlite3);;Все файлы (*)")
+        start_dir = self.source_path_edit.text().strip() or self._default_database_dir()
+        path, _ = QFileDialog.getOpenFileName(self, "Выбрать базу игроков", start_dir, "SQLite (*.db *.sqlite *.sqlite3);;Все файлы (*)")
         if path:
+            if self._is_active_database(path):
+                self._load_page()
+                self.results_status.setText(f"Эта база уже выбрана как рабочая ({Path(path).name}). Найдено в базе: {self._total}.")
+                return False
             self.set_source_path(path)
             return True
         return False

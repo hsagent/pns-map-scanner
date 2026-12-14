@@ -444,6 +444,33 @@ class ScannerWindowTests(unittest.TestCase):
             self.assertEqual(window.alliance_edit.text(), "")
             self.assertEqual(window.level_min.value(), 0)
 
+    def test_active_database_is_preselected_immediately_and_switchable(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            first_db = Path(temporary) / "players.db"
+            second_db = Path(temporary) / "second.db"
+            store = PlayerStore(first_db)
+            store.initialize()
+            store.upsert_players([sample_player(player_id="1", player_name="FirstDBPlayer")])
+
+            window = self.make_window(store)
+            self.assertEqual(window.active_db_edit.text(), str(first_db.resolve()))
+            self.assertEqual(window.db_path_edit.text(), str(first_db.resolve()))
+            self.assertEqual(window.active_db_label.text(), "База: players.db")
+            self.assertFalse(window.show_legacy_source.isChecked())
+            self.assertEqual(window.table.rowCount(), 1)
+
+            # Selecting the already-open active DB in import dialog reloads gracefully without error.
+            with patch("pns_map_scanner.window.QFileDialog.getOpenFileName", return_value=(str(first_db), "")):
+                window._import_dialog()
+            self.assertIn("уже выбрана как рабочая", window.results_status.text())
+
+            # Switching active database creates/opens the new scanner DB immediately.
+            self.assertTrue(window.switch_database(second_db))
+            self.assertTrue(second_db.exists())
+            self.assertEqual(window.active_db_edit.text(), str(second_db.resolve()))
+            self.assertEqual(window.active_db_label.text(), "База: second.db")
+            self.assertEqual(window.table.rowCount(), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

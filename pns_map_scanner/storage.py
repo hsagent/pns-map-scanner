@@ -311,6 +311,18 @@ class PlayerStore:
             raise LegacySchemaError("Не удалось открыть исходную базу для чтения") from exc
         try:
             source.execute("PRAGMA query_only=ON")
+            scanner_kind = source.execute(
+                "SELECT type FROM sqlite_master WHERE name='scanner_players'"
+            ).fetchone()
+            scanner_columns = {row[1] for row in source.execute("PRAGMA table_info(scanner_players)")}
+            if scanner_kind == ("table",) and set((*_COLUMNS, "source")).issubset(scanner_columns):
+                select_cols = (*_COLUMNS, "source")
+                def scanner_observations() -> Iterator[Player]:
+                    for row in source.execute("SELECT " + ",".join(select_cols) + " FROM scanner_players"):
+                        values = dict(zip(select_cols, row))
+                        yield Player(**values)
+                return self.upsert_players(scanner_observations())
+
             columns = {row[1] for row in source.execute("PRAGMA table_info(players)")}
             kind = source.execute("SELECT type FROM sqlite_master WHERE name='players'").fetchone()
             if kind != ("table",) or not set(_LEGACY_COLUMNS).issubset(columns):

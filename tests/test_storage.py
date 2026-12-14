@@ -273,6 +273,23 @@ class PlayerStoreTests(unittest.TestCase):
         with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM scanner_aliases").fetchone()[0], 0)
 
+    def test_import_legacy_also_imports_another_scanner_database_readonly(self) -> None:
+        other_path = self.root / "other_players.db"
+        other_store = PlayerStore(other_path)
+        other_store.initialize()
+        other_store.upsert_players([
+            _player("ImportedAlpha", player_id="9001", union_tag="IMP", server_id=1037, city_level=33, source="live:worldmap"),
+        ])
+        before = hashlib.sha256(other_path.read_bytes()).hexdigest()
+        result = self.store.import_legacy(other_path)
+        self.assertEqual((result.inserted, result.updated, result.skipped), (1, 0, 0))
+        self.assertEqual(hashlib.sha256(other_path.read_bytes()).hexdigest(), before)
+        loaded = self.store.list_players()
+        self.assertEqual(len(loaded), 1)
+        self.assertEqual(loaded[0].player_id, "9001")
+        self.assertEqual(loaded[0].union_tag, "IMP")
+        self.assertEqual(loaded[0].source, "live:worldmap")
+
 
 if __name__ == "__main__":
     unittest.main()
