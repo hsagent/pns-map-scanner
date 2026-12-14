@@ -315,6 +315,42 @@ class ScannerWindowTests(unittest.TestCase):
             window.close()
             self.assertFalse(window.shield_timer.isActive())
 
+    def test_live_monitor_arguments_validation_and_ingest_reloads_table(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            db_path = Path(temporary) / "scanner.db"
+            fake_tshark = Path(temporary) / "tshark.exe"
+            fake_tshark.write_bytes(b"")
+            store = PlayerStore(db_path)
+            store.initialize()
+            window = self.make_window(store)
+            try:
+                with self.assertRaises(ValueError):
+                    window.build_live_monitor_arguments()
+                window.live_tshark_edit.setText(str(fake_tshark))
+                window.live_interface_edit.setText(r"\Device\NPF_{01234567-89ab-cdef-0123-456789abcdef}")
+                args = window.build_live_monitor_arguments()
+                self.assertIn("pns_map_scanner.monitor", args)
+                self.assertIn("--listen", args)
+                self.assertIn(str(db_path.resolve()), args)
+
+                window.handle_live_monitor_line('{"status":"listening","player_mapping":"worldmap_session"}')
+                self.assertIn("19/4", window.live_monitor_status.text())
+
+                store.upsert_players([sample_player(player_id="555", player_name="LiveCastle", server_id=99)])
+                window.handle_live_monitor_line(
+                    '{"status":"map_ingest","action":"enter_opened","active_context":true,"inserted":1,"updated":0,"unchanged":0,"skipped":0}'
+                )
+                self.assertEqual(window.table.rowCount(), 1)
+                self.assertEqual(window.table.item(0, 0).text(), "LiveCastle")
+                self.assertEqual(window.table.item(0, 3).text(), "99")
+
+                window.handle_live_monitor_line(
+                    '{"status":"map_ingest","action":"left_closed","active_context":false,"inserted":0,"updated":0,"unchanged":0,"skipped":0}'
+                )
+                self.assertIn("19/6", window.live_monitor_status.text())
+            finally:
+                window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

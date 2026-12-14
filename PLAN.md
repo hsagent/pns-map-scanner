@@ -820,3 +820,25 @@ source review, synthetic checks и guard0 — два слота, затем от
   таймер останавливается.
 - **Тесты:** полный набор увеличен до **352 тестов** (`351` выполнен, `1` Windows
   symlink skip, `OK`, `exit 0`).
+
+## Сессионный парсер карты и пассивный захват в `PlayerStore` и GUI — 14 декабря 2026
+
+- **Модуль `pns_map_scanner/map_session.py`:** реализован fail-closed автомат
+  `MapSession` (`19/4` `ENTER_ASSIGN_MAP` с `result == 0`, `mapType == 0`, `root.sid > 0`
+  открывает контекст региона и извлекает замки `elemType == 2` с `outer.elemId` в качестве
+  `player_id`; `19/5` `MOVE_ASSIGN` работает только при активном контексте и сбрасывает его
+  при `result == -10002`; `19/6` `LEFT_ASSIGN_MAP` и закрытие/сброс потока сбрасывают контекст).
+- **Интеграция `stream.py` + `monitor.py --db`:** `DiscoveryStream` передаёт кадры в
+  опциональный `MapSession` (не меняя состав полей `DiscoveryEvent`) и сбрасывает его при
+  `close()` / ошибке потока; `monitor.py --listen --db <scanner.db>` сохраняет замки в
+  `PlayerStore` (`source = "live:worldmap"`) и печатает в stdout только обезличенные счётчики
+  `map_ingest` и `summary.map_ingest`.
+- **Интеграция `ScannerWindow` (`window.py`):** на вкладке «Ручное сканирование» добавлена
+  панель пассивного захвата трафика (выбор источника `auto`/`pc`/`ldplayer`, порта `8013`/`8085`,
+  `tshark.exe` и интерфейса Npcap с сохранением настроек в `scanner_settings`), запускающая
+  отдельный дочерний процесс `python -m pns_map_scanner.monitor --listen --db ...` через
+  `QProcess` с автоматическим обновлением таблицы при вставке/обновлении замков и корректной
+  остановкой процесса при удалении/очистке БД или закрытии окна.
+- **Тесты:** добавлены `tests/test_map_session.py`, сквозной тест `monitor.py --db` в
+  `tests/test_monitor.py` и GUI-тест живого обновления таблицы в `tests/test_window.py`;
+  полный набор — **359 тестов** (`358` выполнены, `1` Windows symlink skip, `OK`, `exit 0`).

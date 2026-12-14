@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 from queue import Empty, Full, Queue
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -17,7 +18,9 @@ from threading import Event, Thread
 from time import monotonic
 
 from .connections import capture_arguments, find_game_connection, find_game_connections
+from .map_session import MapSession
 from .schema import ShapeLimits
+from .storage import PlayerStore
 from .stream import DiscoveryStream, DiscoveryStreamError, MAX_LINE_BYTES
 from .verification import read_city_reference
 
@@ -37,6 +40,8 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--expected-remote-ip")
     result.add_argument("--verify-reference-stdin", action="store_true",
                         help="Read one private UTF-8 city reference JSON line from stdin; output checks only")
+    result.add_argument("--db", type=Path, default=None,
+                        help="Optional scanner-owned SQLite DB for passive worldmap castle ingestion")
     result.add_argument("--duration", type=int, default=30,
                         help="Seconds, 1..300; 0 means continuous until Ctrl+C")
     return result
@@ -178,6 +183,12 @@ def main(argv: list[str] | None = None, *, _dedicated_host: bool = False) -> int
     args = parser().parse_args(argv)
     child = None
     stream = None
+    store = None
+    ingest_totals = {
+        "inserted": 0, "updated": 0, "unchanged": 0, "skipped": 0,
+        "enter_opened": 0, "move_ingested": 0,
+        "move_ignored_no_context": 0, "left_closed": 0,
+    }
     result = 0
     stop_reason = "not_started"
     try:
@@ -212,7 +223,15 @@ def main(argv: list[str] | None = None, *, _dedicated_host: bool = False) -> int
             max_nodes=32768,
             max_array_items=512,
         )
-        stream = DiscoveryStream(connection, reference=reference, limits=monitor_limits)
+        map_session = None
+        if args.db is not None:
+            store = PlayerStore(args.db)
+            store.initialize()
+            map_session = MapSession(limits=monitor_limits)
+        stream = DiscoveryStream(
+            connection, reference=reference, limits=monitor_limits,
+            map_session=map_session,
+        )
         reference = None
         _job = _create_capture_job()
         with tempfile.TemporaryDirectory(prefix="pns-map-schema-") as config_dir:
@@ -228,7 +247,8 @@ def main(argv: list[str] | None = None, *, _dedicated_host: bool = False) -> int
                 deadline = monotonic() + args.duration if args.duration else None
                 reader = _CaptureOutputReader(child.stdout)
                 _emit({"status": "listening", "framing": "candidate_47_byte",
-                       "duration": args.duration, "player_mapping": "unconfirmed",
+                       "duration": args.duration,
+                       "player_mapping": "worldmap_session" if store is not None else "unconfirmed",
                        "reference_verification": args.verify_reference_stdin})
                 duration_elapsed = False
                 while True:
@@ -261,6 +281,31 @@ def main(argv: list[str] | None = None, *, _dedicated_host: bool = False) -> int
                         if event.map_diagnostic is not None:
                             _emit({"status": "map_diagnostic", "route": route,
                                    "diagnostic": asdict(event.map_diagnostic)})
+                    if store is not None:
+                        for map_event in stream.map_events:
+                            if map_event.action in ingest_totals:
+                                ingest_totals[map_event.action] += 1
+                            if map_event.players:
+                                batch = store.upsert_players(map_event.players)
+                                ingest_totals["inserted"] += batch.inserted
+                                ingest_totals["updated"] += batch.updated
+                                ingest_totals["unchanged"] += batch.unchanged
+                                ingest_totals["skipped"] += batch.skipped
+                            else:
+                                batch = None
+                            _emit({
+                                "status": "map_ingest",
+                                "action": map_event.action,
+                                "active_context": map_event.context is not None,
+                                "extracted": len(map_event.players),
+                                "non_castle_entries": map_event.non_castle_entries,
+                                "malformed_entries": map_event.malformed_entries,
+                                "error": map_event.error,
+                                "inserted": batch.inserted if batch is not None else 0,
+                                "updated": batch.updated if batch is not None else 0,
+                                "unchanged": batch.unchanged if batch is not None else 0,
+                                "skipped": batch.skipped if batch is not None else 0,
+                            })
                 if not duration_elapsed:
                     remaining = deadline - monotonic() if deadline is not None else None
                     if remaining is not None and remaining <= 0:
@@ -292,7 +337,7 @@ def main(argv: list[str] | None = None, *, _dedicated_host: bool = False) -> int
     except KeyboardInterrupt:
         stop_reason = "interrupted"
         result = 0
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError):
         # Never display raw stderr, command line, captured bytes or exceptions.
         _emit({"status": "failed", "reason": "capture_or_candidate_framing_failed"})
         stop_reason = "failed"
@@ -301,16 +346,19 @@ def main(argv: list[str] | None = None, *, _dedicated_host: bool = False) -> int
         if stream is not None:
             pending = stream.pending_bytes
             stream.close()
-            _emit({"status": "summary", "stop_reason": stop_reason, "records": stream.records,
-                   "payload_bytes": stream.payload_bytes, "frames": stream.frames,
-                   "opaque_frames": stream.opaque_frames,
-                   "compressed_frames": stream.compressed_frames,
-                   "decompressed_frames": stream.decompressed_frames,
-                   "accepted": stream.catalog.accepted, "rejected": stream.catalog.rejected,
-                   "unique_shapes": len(stream.catalog.observations),
-                   "evicted_shapes": stream.catalog.evicted, "pending_bytes": pending,
-                   "synchronized": stream.synchronized,
-                   "skipped_prefix_bytes": stream.skipped_prefix_bytes})
+            summary = {"status": "summary", "stop_reason": stop_reason, "records": stream.records,
+                       "payload_bytes": stream.payload_bytes, "frames": stream.frames,
+                       "opaque_frames": stream.opaque_frames,
+                       "compressed_frames": stream.compressed_frames,
+                       "decompressed_frames": stream.decompressed_frames,
+                       "accepted": stream.catalog.accepted, "rejected": stream.catalog.rejected,
+                       "unique_shapes": len(stream.catalog.observations),
+                       "evicted_shapes": stream.catalog.evicted, "pending_bytes": pending,
+                       "synchronized": stream.synchronized,
+                       "skipped_prefix_bytes": stream.skipped_prefix_bytes}
+            if store is not None:
+                summary["map_ingest"] = dict(ingest_totals)
+            _emit(summary)
     return result
 
 

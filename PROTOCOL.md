@@ -890,3 +890,28 @@ GUI/БД импорт не выполнялся; private reference переда�
   окончания (`ДД.ММ.ГГГГ ЧЧ:ММ:СС`), а при `now_ms >= shield_end_ms` секундомер окна
   автоматически переводит текст ячейки в «Нет» (с сохранением времени истечения в tooltip)
   и останавливает таймер, когда на странице не остаётся активных щитов.
+
+## Сессионный парсер карты (`19/4 -> 19/5 -> 19/6`) и пассивная запись в `PlayerStore`
+
+На основе подтверждённых контрактов (`E-014`, `E-015`, `E-046`, `E-048`, `E-049`) добавлен
+модуль `pns_map_scanner/map_session.py` (`MapSession`, `MapSessionContext`, `MapSessionEvent`):
+
+- **`19/4` (`ENTER_ASSIGN_MAP`):** принимает кадр только при `result == 0`, `mapType == 0`
+  и положительном целом `root.sid`. Открывает активный контекст региона (`server_id = sid`)
+  и извлекает из `root.content[]` только замки `elemType == 2` с положительным `outer.elemId`
+  (`player_id = str(elemId)`), валидными `x`/`y`, непустым `content.playerName`, опциональными
+  `cityLevel`, `unionId` (`> 0`), `unionTag`/`unionName`, `shieldEnd` (Unix мс через
+  `parse_wire_shield_end_ms`), `hasShield`, `hadFire`. Ошибка валидации или ненулевой `result`
+  сбрасывают активный контекст (fail-closed).
+- **`19/5` (`MOVE_ASSIGN`):** при активном контексте и `result == 0` извлекает замки
+  `elemType == 2` с привязкой к текущему `server_id` контекста. Без активного `19/4` кадр
+  игнорируется (`move_ignored_no_context`) и не подставляет регион. При `result == -10002`
+  (переход клиента в город) контекст сбрасывается.
+- **`19/6` (`LEFT_ASSIGN_MAP`) и `reset()`:** при `result == 0` или закрытии/ошибке потока
+  `DiscoveryStream.close()` активный контекст очищается.
+- **Интеграция без утечки значений:** `monitor.py --listen --db <scanner.db>` сохраняет
+  извлечённые замки через `PlayerStore.upsert_players()` (`source = "live:worldmap"`),
+  выводя в stdout только обезличенные счётчики (`status: "map_ingest"` и `summary.map_ingest`).
+  `ScannerWindow` запускает монитор как отдельный дочерний процесс `QProcess` (изолированный
+  Windows Job остаётся в процессе `monitor`) и автоматически обновляет таблицу при появлении
+  новых или обновлённых записей.

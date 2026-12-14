@@ -13,6 +13,7 @@ from .framing import (
     decompress_candidate_body, parse_candidate_header,
 )
 from .map_diagnostics import MapDiagnostic, describe_map_diagnostic
+from .map_session import MapSession, MapSessionEvent
 from .schema import JsonShape, ShapeCatalog, ShapeLimits, describe_json_body
 from .verification import CityReference, CityVerification, CityVerificationSession
 
@@ -88,18 +89,23 @@ class DiscoveryStream:
         max_segments: int = 128, max_prefix_bytes: int = 4096,
         reference: CityReference | None = None,
         limits: ShapeLimits = ShapeLimits(),
+        map_session: MapSession | None = None,
     ) -> None:
         for limit in (max_pending_bytes, max_segments, max_prefix_bytes):
             if type(limit) is not int or limit <= 0:
                 raise ValueError("Stream limits must be positive integers")
         if not isinstance(limits, ShapeLimits):
             raise ValueError("Invalid schema limits")
+        if map_session is not None and not isinstance(map_session, MapSession):
+            raise ValueError("Invalid map session")
         self._connection = connection
         self._closed = False
         if reference is not None and not isinstance(reference, CityReference):
             raise ValueError("Invalid city reference")
         self._limits = limits
         self._reference_city = reference
+        self._map_session = map_session
+        self._map_events: tuple[MapSessionEvent, ...] = ()
         self._verification_session = (
             CityVerificationSession(reference) if reference is not None else None
         )
@@ -140,6 +146,11 @@ class DiscoveryStream:
         return tuple(event.verification for event in self._events
                      if event.verification is not None)
 
+    @property
+    def map_events(self) -> tuple[MapSessionEvent, ...]:
+        """Worldmap session events produced by the most recent add_line_events call."""
+        return self._map_events
+
     def close(self) -> None:
         """Stop this stream and drop private state; retain the shape catalog."""
         self._closed = True
@@ -149,6 +160,9 @@ class DiscoveryStream:
         if self._verification_session is not None:
             self._verification_session.close()
             self._verification_session = None
+        if self._map_session is not None:
+            self._map_session.reset()
+        self._map_events = ()
         self._reference_city = None
         self._events = ()
 
@@ -221,6 +235,7 @@ class DiscoveryStream:
         existing strict checks and single connection-wide identity baseline.
         """
         self._events = ()
+        self._map_events = ()
         if self.failed:
             raise DiscoveryStreamError("Discovery stream requires restart")
         if self._closed:
@@ -271,6 +286,7 @@ class DiscoveryStream:
             self._next = start + boundary
             self._segments[0] = (self._next, joined[boundary:])
         events: list[DiscoveryEvent] = []
+        map_events: list[MapSessionEvent] = []
         while self._segments and self._segments[0][0] == self._next:
             start, joined = self._segments.pop(0)
             try:
@@ -291,9 +307,14 @@ class DiscoveryStream:
                 diagnostic = describe_map_diagnostic(
                     routed.route, routed.body, self._reference_city, limits=self._limits,
                 )
+                if self._map_session is not None:
+                    map_event = self._map_session.observe_frame(routed.route, routed.body)
+                    if map_event.action != "unrelated":
+                        map_events.append(map_event)
                 events.append(DiscoveryEvent(
                     routed.route, shape, verification,
                     diagnostic if diagnostic.route_kind != "unrelated" else None,
                 ))
         self._events = tuple(events)
+        self._map_events = tuple(map_events)
         return self._events

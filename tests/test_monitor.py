@@ -12,6 +12,7 @@ import zlib
 
 from pns_map_scanner.connections import GameConnection
 from pns_map_scanner.monitor import capture_environment, main, parser
+from pns_map_scanner.storage import PlayerStore
 
 
 INTERFACE = r"\Device\NPF_{01234567-89ab-cdef-0123-456789abcdef}"
@@ -551,3 +552,79 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(summary["decompressed_frames"], 1)
         self.assertEqual(summary["opaque_frames"], 1)
         self.assertNotIn("SyntheticSecret", output)
+
+    def test_monitor_ingests_worldmap_session_into_scanner_db_without_leaking_values(self):
+        move_before = json.dumps({
+            "result": 0,
+            "content": [{
+                "x": 100, "y": 200, "elemType": 2, "elemId": 1001,
+                "content": {"cityLevel": 20, "playerName": "IgnoredBeforeEnter"},
+            }],
+        }).encode("utf-8")
+        enter_body = json.dumps({
+            "result": 0, "mapType": 0, "mapId": 1, "sid": 321,
+            "content": [{
+                "x": 111, "y": 222, "elemType": 2, "elemId": 2002,
+                "content": {
+                    "cityLevel": 35, "playerName": "SecretAlpha",
+                    "unionId": 55, "shieldEnd": 1_800_000_000_000,
+                    "hasShield": True, "hadFire": False,
+                },
+            }],
+        }).encode("utf-8")
+        move_after = json.dumps({
+            "result": 0,
+            "content": [{
+                "x": 115, "y": 225, "elemType": 2, "elemId": 3003,
+                "content": {
+                    "cityLevel": 28, "playerName": "SecretBeta",
+                    "shieldEnd": 0, "hasShield": False, "hadFire": True,
+                },
+            }],
+        }).encode("utf-8")
+        left_body = json.dumps({"result": 0}).encode("utf-8")
+        move_after_left = json.dumps({
+            "result": 0,
+            "content": [{
+                "x": 120, "y": 230, "elemType": 2, "elemId": 4004,
+                "content": {"cityLevel": 19, "playerName": "IgnoredAfterLeft"},
+            }],
+        }).encode("utf-8")
+        frames = (
+            envelope(move_before, module_id=19, command_id=5)
+            + envelope(zlib.compress(enter_body), module_id=19, command_id=4, compressed=True)
+            + envelope(move_after, module_id=19, command_id=5)
+            + envelope(left_body, module_id=19, command_id=6)
+            + envelope(move_after_left, module_id=19, command_id=5)
+        )
+        data = capture_line(frames, sequence=100)
+        with tempfile.TemporaryDirectory() as temporary:
+            db_path = Path(temporary) / "live-scanner.db"
+            result, output, _, _ = self.invoke(data, extra=("--db", str(db_path)))
+            self.assertEqual(result, 0)
+            messages = [json.loads(line) for line in output.splitlines()]
+            self.assertEqual(messages[0]["player_mapping"], "worldmap_session")
+            ingest_events = [m for m in messages if m["status"] == "map_ingest"]
+            self.assertEqual(
+                [e["action"] for e in ingest_events],
+                ["move_ignored_no_context", "enter_opened", "move_ingested", "left_closed", "move_ignored_no_context"],
+            )
+            summary = messages[-1]
+            self.assertEqual(summary["map_ingest"]["inserted"], 2)
+            self.assertEqual(summary["map_ingest"]["enter_opened"], 1)
+            self.assertEqual(summary["map_ingest"]["move_ingested"], 1)
+            self.assertEqual(summary["map_ingest"]["left_closed"], 1)
+            self.assertEqual(summary["map_ingest"]["move_ignored_no_context"], 2)
+            for secret in ("IgnoredBeforeEnter", "SecretAlpha", "SecretBeta", "IgnoredAfterLeft"):
+                self.assertNotIn(secret, output)
+            store = PlayerStore(db_path)
+            rows = store.list_players()
+            self.assertEqual(len(rows), 2)
+            by_id = {row.player_id: row for row in rows}
+            self.assertEqual(set(by_id), {"2002", "3003"})
+            self.assertEqual(by_id["2002"].server_id, 321)
+            self.assertEqual(by_id["2002"].player_name, "SecretAlpha")
+            self.assertEqual(by_id["2002"].shield_end_ms, 1_800_000_000_000)
+            self.assertEqual(by_id["3003"].server_id, 321)
+            self.assertEqual(by_id["3003"].player_name, "SecretBeta")
+            self.assertTrue(by_id["3003"].observed_had_fire)

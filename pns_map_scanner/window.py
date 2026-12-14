@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from datetime import datetime
+import json
 from pathlib import Path
 import sqlite3
+import sys
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QProcess, Qt, QTimer
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QFileDialog,
     QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
@@ -81,6 +83,8 @@ class ScannerWindow(QMainWindow):
         self._total = 0
         self._filters = PlayerFilter()
         self._refreshing = False
+        self._live_process: QProcess | None = None
+        self._live_stdout_buffer = b""
         self.setWindowTitle("PNS — Сканер карты")
         self.resize(1170, 740)
         self.setMinimumSize(850, 560)
@@ -135,9 +139,45 @@ class ScannerWindow(QMainWindow):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.addWidget(self._label("Наблюдение за данными карты", heading=True))
-        layout.addWidget(self._label(
-            "Выберите базу существующего сканера. Данные читаются из неё и сохраняются "
-            "в отдельную базу этого приложения. Исходный файл остаётся без изменений."
+
+        live_group = QGroupBox("Пассивный захват трафика карты (19/4 → 19/5 → 19/6)")
+        live_layout = QGridLayout(live_group)
+        self.live_source_combo = QComboBox()
+        for text, value in (("Авто (ПК / LDPlayer)", "auto"), ("ПК-клиент", "pc"), ("LDPlayer", "ldplayer")):
+            self.live_source_combo.addItem(text, value)
+        self.live_port_combo = QComboBox()
+        for port in (8013, 8085):
+            self.live_port_combo.addItem(str(port), port)
+        self.live_tshark_edit = QLineEdit()
+        self.live_tshark_edit.setPlaceholderText("Путь к tshark.exe…")
+        self.live_interface_edit = QLineEdit()
+        self.live_interface_edit.setPlaceholderText(r"\Device\NPF_{...}")
+        live_layout.addWidget(QLabel("Источник"), 0, 0)
+        live_layout.addWidget(self.live_source_combo, 0, 1)
+        live_layout.addWidget(QLabel("Порт"), 0, 2)
+        live_layout.addWidget(self.live_port_combo, 0, 3)
+        live_layout.addWidget(QLabel("tshark.exe"), 1, 0)
+        live_layout.addWidget(self.live_tshark_edit, 1, 1, 1, 2)
+        live_layout.addWidget(self._button("Выбрать…", self._choose_tshark), 1, 3)
+        live_layout.addWidget(QLabel("Интерфейс Npcap"), 2, 0)
+        live_layout.addWidget(self.live_interface_edit, 2, 1, 1, 3)
+        live_actions = QHBoxLayout()
+        self.live_monitor_button = self._button("Начать захват карты", self._toggle_live_monitor, primary=True)
+        live_actions.addWidget(self.live_monitor_button)
+        live_actions.addStretch()
+        live_layout.addLayout(live_actions, 3, 0, 1, 4)
+        self.live_monitor_status = self._label(
+            "Захват трафика остановлен. После старта откройте карту мира (19/4), чтобы зафиксировать регион."
+        )
+        live_layout.addWidget(self.live_monitor_status, 4, 0, 1, 4)
+        live_layout.setColumnStretch(1, 1)
+        layout.addWidget(live_group)
+
+        legacy_group = QGroupBox("Наблюдение за внешней базой (только чтение)")
+        legacy_layout = QVBoxLayout(legacy_group)
+        legacy_layout.addWidget(self._label(
+            "Выберите базу существующего сканера. Данные читаются из неё каждые 3 секунды "
+            "и сохраняются в отдельную базу этого приложения. Исходный файл остаётся без изменений."
         ))
         source_row = QHBoxLayout()
         self.source_path_edit = QLineEdit()
@@ -145,20 +185,18 @@ class ScannerWindow(QMainWindow):
         self.source_path_edit.setPlaceholderText("База-источник не выбрана")
         source_row.addWidget(self.source_path_edit, 1)
         source_row.addWidget(self._button("Выбрать базу…", self._choose_source))
-        layout.addLayout(source_row)
+        legacy_layout.addLayout(source_row)
         actions = QHBoxLayout()
         self.watch_button = self._button("Наблюдать за базой", self._toggle_watch, primary=True)
         self.refresh_button = self._button("Обновить сейчас", self._refresh_source)
         actions.addWidget(self.watch_button)
         actions.addWidget(self.refresh_button)
         actions.addStretch()
-        layout.addLayout(actions)
+        legacy_layout.addLayout(actions)
         self.watch_status = self._label("Наблюдение остановлено.")
-        layout.addWidget(self.watch_status)
-        layout.addWidget(self._label(
-            "Проверка выбранной базы каждые 3 секунды. Захват игрового трафика и управление "
-            "картой ещё не подключены; новые записи появятся, когда их запишет источник."
-        ))
+        legacy_layout.addWidget(self.watch_status)
+        layout.addWidget(legacy_group)
+
         self.import_log = QPlainTextEdit()
         self.import_log.setReadOnly(True)
         self.import_log.setMaximumBlockCount(100)
@@ -358,6 +396,24 @@ class ScannerWindow(QMainWindow):
                 value = settings.get(key)
                 if type(value) is int and spin.minimum() <= value <= spin.maximum():
                     spin.setValue(value)
+        live_settings = self._setting("live_monitor_settings", {})
+        if isinstance(live_settings, dict):
+            source = live_settings.get("source")
+            if isinstance(source, str):
+                idx = self.live_source_combo.findData(source)
+                if idx >= 0:
+                    self.live_source_combo.setCurrentIndex(idx)
+            port = live_settings.get("port")
+            if type(port) is int:
+                idx = self.live_port_combo.findData(port)
+                if idx >= 0:
+                    self.live_port_combo.setCurrentIndex(idx)
+            tshark = live_settings.get("tshark")
+            if isinstance(tshark, str):
+                self.live_tshark_edit.setText(tshark)
+            interface = live_settings.get("interface")
+            if isinstance(interface, str):
+                self.live_interface_edit.setText(interface)
         self._update_scan_plan()
 
     def _save_settings(self) -> None:
@@ -439,6 +495,191 @@ class ScannerWindow(QMainWindow):
 
     def _poll_source(self) -> None:
         self._refresh_source(quiet=True)
+
+    def _choose_tshark(self) -> bool:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Выбрать tshark.exe", self.live_tshark_edit.text(), "tshark.exe (tshark.exe);;Все файлы (*)",
+        )
+        if path:
+            self.live_tshark_edit.setText(path)
+            return True
+        return False
+
+    def build_live_monitor_arguments(self) -> list[str]:
+        tshark_text = self.live_tshark_edit.text().strip()
+        interface = self.live_interface_edit.text().strip()
+        store_path = getattr(self.store, "path", None)
+        if not tshark_text:
+            raise ValueError("Укажите путь к tshark.exe.")
+        tshark_path = Path(tshark_text)
+        if not tshark_path.is_absolute() or tshark_path.name.lower() != "tshark.exe" or not tshark_path.is_file():
+            raise ValueError("Файл tshark.exe не найден или указан неверный путь.")
+        if not interface:
+            raise ValueError("Укажите интерфейс Npcap (например, \\Device\\NPF_{...}).")
+        if store_path is None:
+            raise ValueError("База данных приложения недоступна для живого захвата.")
+        return [
+            "-B", "-X", "utf8", "-m", "pns_map_scanner.monitor",
+            "--listen",
+            "--db", str(Path(store_path)),
+            "--source", str(self.live_source_combo.currentData()),
+            "--port", str(self.live_port_combo.currentData()),
+            "--tshark", str(tshark_path),
+            "--interface", interface,
+            "--duration", "0",
+        ]
+
+    def _persist_live_monitor_settings(self) -> None:
+        try:
+            self.store.set_setting("live_monitor_settings", {
+                "source": str(self.live_source_combo.currentData()),
+                "port": int(self.live_port_combo.currentData()),
+                "tshark": self.live_tshark_edit.text().strip(),
+                "interface": self.live_interface_edit.text().strip(),
+            })
+        except (ValueError, OSError, sqlite3.Error):
+            pass
+
+    def _toggle_live_monitor(self) -> None:
+        if self._live_process is not None and self._live_process.state() != QProcess.ProcessState.NotRunning:
+            self.stop_live_monitor()
+            return
+        try:
+            args = self.build_live_monitor_arguments()
+        except ValueError as exc:
+            self.live_monitor_status.setText(str(exc))
+            return
+        self._persist_live_monitor_settings()
+        process = QProcess(self)
+        process.setProgram(sys.executable)
+        process.setArguments(args)
+        process.readyReadStandardOutput.connect(self._on_live_monitor_stdout)
+        process.finished.connect(self._on_live_monitor_finished)
+        process.errorOccurred.connect(self._on_live_monitor_error)
+        self._live_stdout_buffer = b""
+        self._live_process = process
+        self.live_monitor_button.setText("Остановить захват")
+        self.live_monitor_status.setText("Запуск пассивного монитора…")
+        process.start()
+
+    def stop_live_monitor(self) -> None:
+        process = self._live_process
+        self._live_process = None
+        self._live_stdout_buffer = b""
+        if process is not None:
+            try:
+                process.readyReadStandardOutput.disconnect(self._on_live_monitor_stdout)
+                process.finished.disconnect(self._on_live_monitor_finished)
+                process.errorOccurred.disconnect(self._on_live_monitor_error)
+            except (RuntimeError, TypeError):
+                pass
+            if process.state() != QProcess.ProcessState.NotRunning:
+                process.terminate()
+                if not process.waitForFinished(1500):
+                    process.kill()
+                    process.waitForFinished(1500)
+            process.deleteLater()
+        self.live_monitor_button.setText("Начать захват карты")
+        self.live_monitor_status.setText("Захват трафика остановлен.")
+
+    def _on_live_monitor_stdout(self) -> None:
+        if self._live_process is None:
+            return
+        chunk = bytes(self._live_process.readAllStandardOutput())
+        if not chunk:
+            return
+        self._live_stdout_buffer += chunk
+        while b"\n" in self._live_stdout_buffer:
+            raw_line, self._live_stdout_buffer = self._live_stdout_buffer.split(b"\n", 1)
+            line = raw_line.decode("utf-8", errors="replace").strip()
+            if line:
+                self.handle_live_monitor_line(line)
+
+    def _on_live_monitor_finished(self, exit_code: int, _exit_status) -> None:
+        self._on_live_monitor_stdout()
+        process = self._live_process
+        self._live_process = None
+        self._live_stdout_buffer = b""
+        if process is not None:
+            process.deleteLater()
+        self.live_monitor_button.setText("Начать захват карты")
+        if exit_code != 0:
+            self.live_monitor_status.setText(
+                "Захват завершился с ошибкой. Проверьте подключение игры, tshark.exe и интерфейс."
+            )
+
+    def _on_live_monitor_error(self, _error) -> None:
+        self.live_monitor_status.setText("Не удалось запустить процесс пассивного монитора.")
+
+    def handle_live_monitor_line(self, line: str) -> None:
+        try:
+            payload = json.loads(line)
+        except ValueError:
+            return
+        if not isinstance(payload, dict):
+            return
+        status = payload.get("status")
+        if status == "listening":
+            self.live_monitor_status.setText(
+                "Захват активен. Откройте карту мира (19/4), чтобы зафиксировать регион."
+            )
+            self.import_log.appendPlainText(
+                datetime.now().strftime("%H:%M:%S") + "  Живой захват запущен (ожидание 19/4)."
+            )
+            return
+        if status == "map_ingest":
+            action = payload.get("action")
+            active = bool(payload.get("active_context"))
+            inserted = int(payload.get("inserted", 0) or 0)
+            updated = int(payload.get("updated", 0) or 0)
+            unchanged = int(payload.get("unchanged", 0) or 0)
+            skipped = int(payload.get("skipped", 0) or 0)
+            if action == "enter_opened":
+                self.live_monitor_status.setText(
+                    "Контекст карты активен (19/4). Захват замков выполняется."
+                )
+            elif action == "left_closed":
+                self.live_monitor_status.setText(
+                    "Выход с карты (19/6). Контекст сброшен; ожидание входа (19/4)."
+                )
+            elif action == "move_ignored_no_context":
+                self.live_monitor_status.setText(
+                    "Получено перемещение (19/5) без активного входа (19/4). Выйдите в город и откройте карту."
+                )
+            elif action in ("enter_rejected", "move_rejected") and not active:
+                self.live_monitor_status.setText(
+                    "Контекст карты сброшен. Ожидание нового входа (19/4)."
+                )
+            if inserted or updated or skipped:
+                message = (
+                    f"Живой захват: добавлено {inserted}; обновлено {updated}; "
+                    f"без изменений {unchanged}; пропущено {skipped}."
+                )
+                self.live_monitor_status.setText(message)
+                self.import_log.appendPlainText(
+                    datetime.now().strftime("%H:%M:%S") + "  " + message
+                )
+                self._load_page()
+            return
+        if status == "failed":
+            self.live_monitor_status.setText(
+                "Захват остановлен из-за ошибки потока или подключения."
+            )
+            self.import_log.appendPlainText(
+                datetime.now().strftime("%H:%M:%S") + "  Живой захват остановлен с ошибкой."
+            )
+            return
+        if status == "summary":
+            ingest = payload.get("map_ingest")
+            if isinstance(ingest, dict):
+                message = (
+                    f"Итог живого захвата: добавлено {ingest.get('inserted', 0)}; "
+                    f"обновлено {ingest.get('updated', 0)}; без изменений {ingest.get('unchanged', 0)}."
+                )
+                self.live_monitor_status.setText(message)
+                self.import_log.appendPlainText(
+                    datetime.now().strftime("%H:%M:%S") + "  " + message
+                )
 
     def apply_filters(self) -> None:
         low, high = self.level_min.value(), self.level_max.value()
@@ -618,6 +859,7 @@ class ScannerWindow(QMainWindow):
         if answer != QMessageBox.StandardButton.Yes:
             return
         self.poll_timer.stop()
+        self.stop_live_monitor()
         self.watch_button.setText("Наблюдать за базой")
         self.watch_status.setText("Наблюдение остановлено.")
         try:
@@ -632,6 +874,7 @@ class ScannerWindow(QMainWindow):
         if answer != QMessageBox.StandardButton.Yes:
             return
         self.poll_timer.stop()
+        self.stop_live_monitor()
         self.watch_button.setText("Наблюдать за базой")
         try:
             self.store.clear()
@@ -644,6 +887,7 @@ class ScannerWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         self.poll_timer.stop()
         self.shield_timer.stop()
+        self.stop_live_monitor()
         super().closeEvent(event)
 
     @staticmethod
