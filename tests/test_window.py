@@ -351,6 +351,50 @@ class ScannerWindowTests(unittest.TestCase):
             finally:
                 window.close()
 
+    def test_detect_live_environment_autofills_tshark_interface_and_port(self):
+        from pns_map_scanner.connections import CaptureInterface, GameConnection
+
+        with tempfile.TemporaryDirectory() as temporary:
+            db_path = Path(temporary) / "scanner.db"
+            fake_tshark = Path(temporary) / "tshark.exe"
+            fake_tshark.write_bytes(b"")
+            store = PlayerStore(db_path)
+            store.initialize()
+            window = self.make_window(store)
+            iface_eth = CaptureInterface(
+                r"\Device\NPF_{01234567-89AB-CDEF-0123-456789ABCDEF}",
+                "Ethernet",
+                ("192.0.2.10",),
+            )
+            iface_vpn = CaptureInterface(
+                r"\Device\NPF_{11111111-2222-3333-4444-555555555555}",
+                "VPN",
+                ("198.51.100.5",),
+            )
+            conn_8085 = GameConnection(
+                "192.0.2.10", 54321, "198.51.100.20", 8085, 7777, "ldplayer", "dnplayer.exe",
+            )
+            with (
+                patch("pns_map_scanner.window.find_tshark_candidates", return_value=(fake_tshark,)),
+                patch("pns_map_scanner.window.find_capture_interfaces", return_value=(iface_eth, iface_vpn)),
+                patch(
+                    "pns_map_scanner.window.find_game_connections",
+                    side_effect=lambda port: (conn_8085,) if port == 8085 else (),
+                ),
+            ):
+                detected = window.detect_live_environment()
+            self.assertTrue(detected)
+            self.assertEqual(window.live_tshark_edit.text(), str(fake_tshark))
+            self.assertEqual(window.live_port_combo.currentData(), 8085)
+            self.assertEqual(window.live_interface_edit.text(), iface_eth.device)
+            self.assertIn("LDPlayer", window.live_connection_status.text())
+            self.assertIn("Ethernet", window.live_connection_status.text())
+
+            # Selecting another adapter in combo updates interface edit immediately.
+            vpn_idx = window.live_interface_combo.findData(iface_vpn.device)
+            window.live_interface_combo.setCurrentIndex(vpn_idx)
+            self.assertEqual(window.live_interface_edit.text(), iface_vpn.device)
+
 
 if __name__ == "__main__":
     unittest.main()

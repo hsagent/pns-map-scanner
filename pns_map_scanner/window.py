@@ -15,6 +15,10 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
+from .connections import (
+    CaptureInterface, find_capture_interfaces, find_game_connections,
+    find_tshark_candidates, match_interface_for_ip,
+)
 from .models import PlayerFilter
 from .shield import current_time_ms, format_shield_end_local, shield_cell_state
 from .storage import PlayerStore
@@ -148,28 +152,36 @@ class ScannerWindow(QMainWindow):
         self.live_port_combo = QComboBox()
         for port in (8013, 8085):
             self.live_port_combo.addItem(str(port), port)
+        self.detect_live_button = self._button("Автоопределение", self.detect_live_environment)
         self.live_tshark_edit = QLineEdit()
-        self.live_tshark_edit.setPlaceholderText("Путь к tshark.exe…")
+        self.live_tshark_edit.setPlaceholderText("Путь к tshark.exe (определяется автоматически)…")
+        self.live_interface_combo = QComboBox()
+        self.live_interface_combo.addItem("Выберите адаптер или нажмите «Автоопределение»…", "")
+        self.live_interface_combo.currentIndexChanged.connect(self._on_interface_combo_changed)
         self.live_interface_edit = QLineEdit()
         self.live_interface_edit.setPlaceholderText(r"\Device\NPF_{...}")
         live_layout.addWidget(QLabel("Источник"), 0, 0)
         live_layout.addWidget(self.live_source_combo, 0, 1)
         live_layout.addWidget(QLabel("Порт"), 0, 2)
         live_layout.addWidget(self.live_port_combo, 0, 3)
+        live_layout.addWidget(self.detect_live_button, 0, 4)
         live_layout.addWidget(QLabel("tshark.exe"), 1, 0)
-        live_layout.addWidget(self.live_tshark_edit, 1, 1, 1, 2)
-        live_layout.addWidget(self._button("Выбрать…", self._choose_tshark), 1, 3)
-        live_layout.addWidget(QLabel("Интерфейс Npcap"), 2, 0)
-        live_layout.addWidget(self.live_interface_edit, 2, 1, 1, 3)
+        live_layout.addWidget(self.live_tshark_edit, 1, 1, 1, 3)
+        live_layout.addWidget(self._button("Выбрать…", self._choose_tshark), 1, 4)
+        live_layout.addWidget(QLabel("Сетевой адаптер"), 2, 0)
+        live_layout.addWidget(self.live_interface_combo, 2, 1, 1, 4)
+        live_layout.addWidget(QLabel("Интерфейс Npcap"), 3, 0)
+        live_layout.addWidget(self.live_interface_edit, 3, 1, 1, 4)
         live_actions = QHBoxLayout()
         self.live_monitor_button = self._button("Начать захват карты", self._toggle_live_monitor, primary=True)
+        self.live_connection_status = self._label("Подключение игры ещё не проверялось.")
         live_actions.addWidget(self.live_monitor_button)
-        live_actions.addStretch()
-        live_layout.addLayout(live_actions, 3, 0, 1, 4)
+        live_actions.addWidget(self.live_connection_status, 1)
+        live_layout.addLayout(live_actions, 4, 0, 1, 5)
         self.live_monitor_status = self._label(
             "Захват трафика остановлен. После старта откройте карту мира (19/4), чтобы зафиксировать регион."
         )
-        live_layout.addWidget(self.live_monitor_status, 4, 0, 1, 4)
+        live_layout.addWidget(self.live_monitor_status, 5, 0, 1, 5)
         live_layout.setColumnStretch(1, 1)
         layout.addWidget(live_group)
 
@@ -505,6 +517,100 @@ class ScannerWindow(QMainWindow):
             return True
         return False
 
+    def _on_interface_combo_changed(self, index: int) -> None:
+        if index < 0:
+            return
+        device = self.live_interface_combo.itemData(index)
+        if isinstance(device, str) and device:
+            self.live_interface_edit.setText(device)
+
+    def _set_interface_choices(self, interfaces: tuple[CaptureInterface, ...]) -> None:
+        current_device = self.live_interface_edit.text().strip()
+        self.live_interface_combo.blockSignals(True)
+        try:
+            self.live_interface_combo.clear()
+            if not interfaces:
+                self.live_interface_combo.addItem("Активные IPv4-адаптеры не найдены", "")
+                return
+            self.live_interface_combo.addItem("Выберите сетевой адаптер…", "")
+            selected_idx = 0
+            for idx, iface in enumerate(interfaces, start=1):
+                self.live_interface_combo.addItem(f"{iface.label} — {iface.device}", iface.device)
+                if current_device and current_device.upper() == iface.device.upper():
+                    selected_idx = idx
+            self.live_interface_combo.setCurrentIndex(selected_idx)
+        finally:
+            self.live_interface_combo.blockSignals(False)
+
+    def detect_live_environment(self, _checked: bool = False) -> bool:
+        """Auto-detect tshark.exe, operational Npcap adapters, and active game connection."""
+        current_tshark = self.live_tshark_edit.text().strip()
+        if not current_tshark or not Path(current_tshark).is_file():
+            candidates = find_tshark_candidates()
+            if candidates:
+                self.live_tshark_edit.setText(str(candidates[0]))
+
+        try:
+            interfaces = find_capture_interfaces()
+        except OSError:
+            interfaces = ()
+        self._set_interface_choices(interfaces)
+
+        source_filter = str(self.live_source_combo.currentData())
+        preferred_port = int(self.live_port_combo.currentData())
+        ports_to_check = (preferred_port, 8085 if preferred_port == 8013 else 8013)
+        matched_connections = ()
+        matched_port = preferred_port
+        for candidate_port in ports_to_check:
+            try:
+                conns = tuple(
+                    item for item in find_game_connections(candidate_port)
+                    if source_filter in ("auto", item.source)
+                )
+            except OSError:
+                conns = ()
+            if conns:
+                matched_connections = conns
+                matched_port = candidate_port
+                break
+
+        if len(matched_connections) == 1:
+            conn = matched_connections[0]
+            port_idx = self.live_port_combo.findData(matched_port)
+            if port_idx >= 0:
+                self.live_port_combo.setCurrentIndex(port_idx)
+            matched_iface = match_interface_for_ip(interfaces, conn.local_ip)
+            source_label = "ПК-клиент" if conn.source == "pc" else "LDPlayer"
+            if matched_iface is not None:
+                self.live_interface_edit.setText(matched_iface.device)
+                combo_idx = self.live_interface_combo.findData(matched_iface.device)
+                if combo_idx >= 0:
+                    self.live_interface_combo.blockSignals(True)
+                    self.live_interface_combo.setCurrentIndex(combo_idx)
+                    self.live_interface_combo.blockSignals(False)
+                self.live_connection_status.setText(
+                    f"Подключение: {source_label} (PID {conn.process_id}), порт {conn.remote_port} → {matched_iface.friendly_name or matched_iface.device}."
+                )
+            else:
+                self.live_connection_status.setText(
+                    f"Подключение: {source_label} (PID {conn.process_id}), порт {conn.remote_port} (выберите интерфейс Npcap)."
+                )
+            return True
+
+        if len(matched_connections) > 1:
+            self.live_connection_status.setText(
+                f"Найдено несколько подключений ({len(matched_connections)}) — выберите ПК-клиент или LDPlayer."
+            )
+            return False
+
+        if not self.live_interface_edit.text().strip() and len(interfaces) == 1:
+            self.live_interface_edit.setText(interfaces[0].device)
+            self.live_interface_combo.blockSignals(True)
+            self.live_interface_combo.setCurrentIndex(1)
+            self.live_interface_combo.blockSignals(False)
+        self.live_connection_status.setText("Активное подключение игры не найдено (порты 8013/8085).")
+        return False
+
     def build_live_monitor_arguments(self) -> list[str]:
         tshark_text = self.live_tshark_edit.text().strip()
         interface = self.live_interface_edit.text().strip()
@@ -544,6 +650,8 @@ class ScannerWindow(QMainWindow):
         if self._live_process is not None and self._live_process.state() != QProcess.ProcessState.NotRunning:
             self.stop_live_monitor()
             return
+        if not self.live_tshark_edit.text().strip() or not self.live_interface_edit.text().strip():
+            self.detect_live_environment()
         try:
             args = self.build_live_monitor_arguments()
         except ValueError as exc:
@@ -551,6 +659,7 @@ class ScannerWindow(QMainWindow):
             return
         self._persist_live_monitor_settings()
         process = QProcess(self)
+        process.setWorkingDirectory(str(Path(__file__).resolve().parent.parent))
         process.setProgram(sys.executable)
         process.setArguments(args)
         process.readyReadStandardOutput.connect(self._on_live_monitor_stdout)

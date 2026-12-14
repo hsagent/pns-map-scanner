@@ -11,11 +11,12 @@ from __future__ import annotations
 import ctypes
 import ipaddress
 import os
-from pathlib import PureWindowsPath
+from pathlib import Path, PureWindowsPath
 import re
+import shutil
 import socket
 import struct
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -248,3 +249,257 @@ def find_game_connections(remote_port: int = 8013) -> tuple[GameConnection, ...]
 
 def find_game_connection(source: str = "auto", remote_port: int = 8013) -> GameConnection:
     return select_game_connection(find_game_connections(remote_port), source, remote_port)
+
+
+@dataclass(frozen=True, slots=True)
+class CaptureInterface:
+    """One operational IPv4 network adapter mapped to its Npcap device GUID."""
+
+    device: str
+    friendly_name: str
+    ipv4_addresses: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "device", normalize_capture_interface(self.device))
+        if not isinstance(self.friendly_name, str):
+            raise ValueError("Invalid adapter friendly name")
+        object.__setattr__(self, "friendly_name", self.friendly_name.strip())
+        if not isinstance(self.ipv4_addresses, Sequence) or isinstance(self.ipv4_addresses, (str, bytes)):
+            raise ValueError("Adapter IPv4 addresses must be a sequence")
+        seen: list[str] = []
+        for raw in self.ipv4_addresses:
+            addr = _ipv4(raw)
+            if addr not in seen:
+                seen.append(addr)
+        if not seen:
+            raise ValueError("At least one non-loopback IPv4 address is required")
+        object.__setattr__(self, "ipv4_addresses", tuple(seen))
+
+    @property
+    def label(self) -> str:
+        name = self.friendly_name or "Адаптер"
+        ips = ", ".join(self.ipv4_addresses)
+        return f"{name} ({ips})"
+
+
+def _interfaces_from_adapter_records(
+    records: Iterable[tuple[str, str, int, Sequence[str]]],
+) -> tuple[CaptureInterface, ...]:
+    """Normalize raw (adapter_guid, friendly_name, oper_status, ipv4s) tuples."""
+    by_device: dict[str, CaptureInterface] = {}
+    for guid_text, friendly_name, oper_status, raw_ips in records:
+        if oper_status != 1 or not isinstance(guid_text, str):
+            continue
+        candidate_device = (
+            guid_text if guid_text.upper().startswith("\\DEVICE\\NPF_")
+            else f"\\Device\\NPF_{guid_text.strip()}"
+        )
+        valid_ips: list[str] = []
+        for item in raw_ips:
+            try:
+                addr = _ipv4(item)
+            except ValueError:
+                continue
+            if addr not in valid_ips:
+                valid_ips.append(addr)
+        if not valid_ips:
+            continue
+        try:
+            iface = CaptureInterface(candidate_device, friendly_name or "", tuple(valid_ips))
+        except ValueError:
+            continue
+        by_device[iface.device] = iface
+    return tuple(sorted(by_device.values(), key=lambda item: (item.friendly_name.casefold(), item.device)))
+
+
+def match_interface_for_ip(
+    interfaces: Sequence[CaptureInterface], local_ip: str,
+) -> CaptureInterface | None:
+    """Return the unique CaptureInterface owning local_ip, or None if 0 / ambiguous."""
+    target_ip = _ipv4(local_ip)
+    matches = [
+        iface for iface in interfaces
+        if isinstance(iface, CaptureInterface) and target_ip in iface.ipv4_addresses
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+class _SockAddr(ctypes.Structure):
+    _fields_ = [("sa_family", ctypes.c_ushort), ("sa_data", ctypes.c_char * 14)]
+
+
+class _SocketAddress(ctypes.Structure):
+    _fields_ = [("lpSockaddr", ctypes.POINTER(_SockAddr)), ("iSockaddrLength", ctypes.c_int)]
+
+
+class _AdapterUnicastAddress(ctypes.Structure):
+    pass
+
+
+_AdapterUnicastAddress._fields_ = [
+    ("Length", ctypes.c_ulong),
+    ("Flags", ctypes.c_uint32),
+    ("Next", ctypes.POINTER(_AdapterUnicastAddress)),
+    ("Address", _SocketAddress),
+]
+
+
+class _AdapterAddresses(ctypes.Structure):
+    pass
+
+
+_AdapterAddresses._fields_ = [
+    ("Length", ctypes.c_ulong),
+    ("IfIndex", ctypes.c_uint32),
+    ("Next", ctypes.POINTER(_AdapterAddresses)),
+    ("AdapterName", ctypes.c_char_p),
+    ("FirstUnicastAddress", ctypes.POINTER(_AdapterUnicastAddress)),
+    ("FirstAnycastAddress", ctypes.c_void_p),
+    ("FirstMulticastAddress", ctypes.c_void_p),
+    ("FirstDnsServerAddress", ctypes.c_void_p),
+    ("DnsSuffix", ctypes.c_wchar_p),
+    ("Description", ctypes.c_wchar_p),
+    ("FriendlyName", ctypes.c_wchar_p),
+    ("PhysicalAddress", ctypes.c_ubyte * 8),
+    ("PhysicalAddressLength", ctypes.c_uint32),
+    ("Flags", ctypes.c_uint32),
+    ("Mtu", ctypes.c_uint32),
+    ("IfType", ctypes.c_uint32),
+    ("OperStatus", ctypes.c_int),
+]
+
+
+def find_capture_interfaces() -> tuple[CaptureInterface, ...]:
+    """Discover operational IPv4 adapters and their Npcap GUIDs via Win32 APIs."""
+    if os.name != "nt":
+        raise OSError("Capture interface discovery requires Windows")
+    try:
+        iphlp = ctypes.WinDLL("iphlpapi.dll", use_last_error=True, winmode=0x00000800)
+    except (AttributeError, OSError):
+        raise OSError("Windows adapter discovery APIs are unavailable") from None
+    query = iphlp.GetAdaptersAddresses
+    query.argtypes = [
+        ctypes.c_ulong, ctypes.c_ulong, ctypes.c_void_p,
+        ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong),
+    ]
+    query.restype = ctypes.c_ulong
+    flags = 0x000E  # SKIP_ANYCAST | SKIP_MULTICAST | SKIP_DNS_SERVER
+    size = ctypes.c_ulong(65536)
+    buffer = None
+    for _ in range(3):
+        if not 4 <= size.value <= _MAX_TCP_TABLE_BYTES:
+            raise OSError("Adapter address buffer exceeds size limit")
+        buffer = ctypes.create_string_buffer(size.value)
+        status = query(socket.AF_INET, flags, None, buffer, ctypes.byref(size))
+        if status == 111:  # ERROR_BUFFER_OVERFLOW
+            continue
+        if status == 232:  # ERROR_NO_DATA
+            return ()
+        if status != 0:
+            raise OSError("Unable to read Windows network adapters")
+        break
+    else:
+        raise OSError("Adapter table kept resizing; retry discovery")
+    if buffer is None:
+        return ()
+
+    records: list[tuple[str, str, int, list[str]]] = []
+    node = ctypes.cast(buffer, ctypes.POINTER(_AdapterAddresses))
+    visited = 0
+    while node and visited < 512:
+        visited += 1
+        current = node.contents
+        raw_guid = current.AdapterName.decode("ascii", errors="ignore") if current.AdapterName else ""
+        friendly = current.FriendlyName or ""
+        ips: list[str] = []
+        uni = current.FirstUnicastAddress
+        uni_visited = 0
+        while uni and uni_visited < 128:
+            uni_visited += 1
+            addr_entry = uni.contents
+            if addr_entry.Address.lpSockaddr and addr_entry.Address.iSockaddrLength >= 8:
+                sockaddr = addr_entry.Address.lpSockaddr.contents
+                if sockaddr.sa_family == socket.AF_INET:
+                    raw_ip = ctypes.string_at(ctypes.addressof(sockaddr) + 4, 4)
+                    ips.append(socket.inet_ntoa(raw_ip))
+            uni = addr_entry.Next
+        records.append((raw_guid, friendly, int(current.OperStatus), ips))
+        node = current.Next
+    return _interfaces_from_adapter_records(records)
+
+
+def _local_drive_roots() -> tuple[Path, ...]:
+    if os.name != "nt":
+        return ()
+    try:
+        kernel = ctypes.WinDLL("kernel32.dll", use_last_error=True, winmode=0x00000800)
+        mask = int(kernel.GetLogicalDrives())
+        get_type = kernel.GetDriveTypeW
+        get_type.argtypes = [ctypes.c_wchar_p]
+        get_type.restype = ctypes.c_uint
+    except (AttributeError, OSError):
+        return ()
+    roots: list[Path] = []
+    for idx in range(26):
+        if not (mask & (1 << idx)):
+            continue
+        root_str = f"{chr(ord('A') + idx)}:\\"
+        # Only DRIVE_REMOVABLE (2) and DRIVE_FIXED (3); never probe network/CD drives.
+        if get_type(root_str) in (2, 3):
+            roots.append(Path(root_str))
+    return tuple(roots)
+
+
+def find_tshark_candidates(
+    *,
+    search_roots: Sequence[Path] | None = None,
+    env: Mapping[str, str] | None = None,
+) -> tuple[Path, ...]:
+    """Locate existing tshark.exe files locally without executing any binary."""
+    environment = os.environ if env is None else env
+    candidates: list[Path] = []
+
+    which_hit = shutil.which("tshark.exe", path=environment.get("PATH"))
+    if which_hit:
+        candidates.append(Path(which_hit))
+
+    for var in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+        base = environment.get(var)
+        if not base:
+            continue
+        base_path = Path(base)
+        candidates.append(base_path / "Wireshark" / "tshark.exe")
+        candidates.append(base_path / "Programs" / "Wireshark" / "tshark.exe")
+
+    roots = _local_drive_roots() if search_roots is None else tuple(search_roots)
+    for root in roots:
+        try:
+            if not root.is_dir():
+                continue
+            candidates.append(root / "Wireshark" / "tshark.exe")
+            for folder in sorted(root.glob("WiresharkPortable*")):
+                if not folder.is_dir():
+                    continue
+                candidates.append(folder / "App" / "Wireshark" / "tshark.exe")
+                for sub in sorted(folder.glob("WiresharkPortable*")):
+                    if sub.is_dir():
+                        candidates.append(sub / "App" / "Wireshark" / "tshark.exe")
+        except OSError:
+            continue
+
+    unique: list[Path] = []
+    seen_norm: set[str] = set()
+    for candidate in candidates:
+        try:
+            if candidate.name.lower() != "tshark.exe" or not candidate.is_file():
+                continue
+            resolved = candidate.resolve()
+            if not resolved.is_absolute() or resolved.name.lower() != "tshark.exe":
+                continue
+        except OSError:
+            continue
+        key = os.path.normcase(str(resolved))
+        if key not in seen_norm:
+            seen_norm.add(key)
+            unique.append(resolved)
+    return tuple(unique)

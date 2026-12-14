@@ -842,3 +842,32 @@ source review, synthetic checks и guard0 — два слота, затем от
 - **Тесты:** добавлены `tests/test_map_session.py`, сквозной тест `monitor.py --db` в
   `tests/test_monitor.py` и GUI-тест живого обновления таблицы в `tests/test_window.py`;
   полный набор — **359 тестов** (`358` выполнены, `1` Windows symlink skip, `OK`, `exit 0`).
+
+## Живая сквозная проверка пассивного захвата и автоопределение окружения — 14 декабря 2026 (E-050—E-051)
+
+- **E-050 (офлайн-уточнение поля тега альянса замка):** точечное data-only чтение
+  `WorldMapNameLabelItem` (`case-guard` exit 0) подтвердило, что при `unionId > 0`
+  тег альянса передаётся в `content.codeName` (`"[" .. content.codeName .. "]" .. content.playerName`).
+  Поддержка `content.codeName` добавлена в `map_session.py` и словарь путей `schema.py`.
+- **E-051 (60-секундная живая проверка `MapSession -> PlayerStore -> ScannerWindow`):**
+  выполнен один пассивный прогон во временную БД `TemporaryDirectory` (`case-guard` exit 0,
+  `monitor_exit = 0`, `duration_elapsed`, `watchdog = false`, `temp_db_deleted = true`):
+  - `1226` TCP-записей (`1 615 212` байт) -> `127` принятых JSON-кадров (`0` отклонённых,
+    `2/2` `zlib` распакованы, `pending_bytes = 0`);
+  - события сессии: `move_ignored_no_context = 4`, `enter_opened = 2`, `move_ingested = 114`,
+    `left_closed = 2`;
+  - в `PlayerStore` сохранено **`620` уникальных замков** региона (`inserted = 620`,
+    `updated = 805`, `skipped = 0`): `620/620` с положительным `player_id` (`outer.elemId`),
+    именем, уровнем и координатами; **`608/608` (`100%`)** замков с `unionId > 0` получили
+    тег альянса из `content.codeName`; `39` активных, `296` истёкших и `285` нулевых щитов
+    корректно отобразились в таблице `ScannerWindow` с активным `shield_timer`.
+- **Автоопределение `tshark.exe`, Npcap-интерфейсов и подключений игры (`connections.py`,
+  `monitor.py`, `window.py`, `__main__.py`):**
+  - `find_tshark_candidates()` находит установленный и portable `tshark.exe` без запуска бинарников;
+  - `find_capture_interfaces()` через Win32 `GetAdaptersAddresses` (`iphlpapi.dll`) сопоставляет
+    активные IPv4-адаптеры с их `\Device\NPF_{GUID}` (доступно также в CLI через `--list-interfaces`);
+  - кнопка «Автоопределение» и автопроверка при запуске `ScannerWindow` находят активное
+    подключение игры (порты `8013`/`8085`), переключают порт и автоматически выбирают нужный
+    интерфейс Npcap по локальному IPv4 соединения.
+- **Тесты:** полный набор увеличен до **363 тестов** (`362` выполнены, `1` Windows symlink
+  skip, `OK`, `exit 0`).

@@ -900,7 +900,9 @@ GUI/БД импорт не выполнялся; private reference переда�
   и положительном целом `root.sid`. Открывает активный контекст региона (`server_id = sid`)
   и извлекает из `root.content[]` только замки `elemType == 2` с положительным `outer.elemId`
   (`player_id = str(elemId)`), валидными `x`/`y`, непустым `content.playerName`, опциональными
-  `cityLevel`, `unionId` (`> 0`), `unionTag`/`unionName`, `shieldEnd` (Unix мс через
+  `cityLevel`, `unionId` (`> 0`), тегом альянса `content.codeName` (подтверждено офлайн в
+  `E-050` по `WorldMapNameLabelItem`: `"[" .. content.codeName .. "]" .. content.playerName`
+  при `unionId > 0`, с резервным `unionTag`), `unionName`, `shieldEnd` (Unix мс через
   `parse_wire_shield_end_ms`), `hasShield`, `hadFire`. Ошибка валидации или ненулевой `result`
   сбрасывают активный контекст (fail-closed).
 - **`19/5` (`MOVE_ASSIGN`):** при активном контексте и `result == 0` извлекает замки
@@ -915,3 +917,11 @@ GUI/БД импорт не выполнялся; private reference переда�
   `ScannerWindow` запускает монитор как отдельный дочерний процесс `QProcess` (изолированный
   Windows Job остаётся в процессе `monitor`) и автоматически обновляет таблицу при появлении
   новых или обновлённых записей.
+- **Живая сквозная проверка (`E-051`):** 60-секундный пассивный прогон во временную БД
+  (`exit 0`, `duration_elapsed`, `watchdog = false`, `temp_db_deleted = true`) принял `127`
+  JSON-кадров (`2/2` `zlib` распакованы, `0` ошибок): `move_ignored_no_context = 4`,
+  `enter_opened = 2`, `move_ingested = 114`, `left_closed = 2`. В `PlayerStore` сохранено
+  `620` уникальных замков одного региона (`skipped = 0`, `620/620` с `player_id`, именем,
+  уровнем и координатами; `608/608` замков с `unionId > 0` получили тег альянса из
+  `content.codeName`; `39` активных, `296` истёкших и `285` нулевых щитов корректно
+  отобразились в `ScannerWindow` с активным `shield_timer`).

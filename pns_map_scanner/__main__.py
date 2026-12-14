@@ -50,6 +50,7 @@ def main(argv: list[str] | None = None) -> int:
         store = PlayerStore(destination)
         store.initialize()
         window = ScannerWindow(store, source=source)
+        window.detect_live_environment()
     except (OSError, sqlite3.Error, ValueError) as exc:
         QMessageBox.critical(None, "Не удалось открыть сканер", str(exc))
         return 2

@@ -20,7 +20,7 @@ _LABELS = frozenset(
     "delete list items objects entities map worldMap mapInfo mapData city cityInfo "
     "cities players player user users account accounts info detail details state "
     "snapshot delta full version id elemId elemType playerId userId uid configId name playerName "
-    "userName union unionId unionName unionTag alliance allianceId allianceName "
+    "userName union unionId unionName unionTag codeName alliance allianceId allianceName "
     "allianceTag server serverId region regionId kingdom kingdomId mapType mapId sid cityLevel level "
     "x y pos position coord coords coordinates location shield shieldEnd hasShield "
     "hadFire fire fireEnd timestamp time lastSeen last_seen_utc last_coord_x "

@@ -127,6 +127,19 @@ class MonitorTests(unittest.TestCase):
         spawn.assert_not_called()
         self.assertEqual(json.loads(output.getvalue())["remote_port"], 8013)
 
+    def test_list_interfaces_outputs_devices_without_starting_capture(self):
+        from pns_map_scanner.connections import CaptureInterface
+
+        iface = CaptureInterface(INTERFACE, "Ethernet", ("192.0.2.10",))
+        output = StringIO()
+        with patch("pns_map_scanner.monitor.find_capture_interfaces", return_value=(iface,)):
+            with patch("pns_map_scanner.monitor.subprocess.Popen") as spawn, patch("sys.stdout", output):
+                self.assertEqual(main(["--list-interfaces"]), 0)
+        spawn.assert_not_called()
+        parsed = json.loads(output.getvalue())
+        self.assertEqual(parsed["friendly_name"], "Ethernet")
+        self.assertEqual(parsed["ipv4_addresses"], ["192.0.2.10"])
+
     def test_invalid_launch_settings_cannot_start_capture(self):
         for argv in (["--listen"], ["--listen", "--duration", "301"], ["--listen", "--duration", "-1"]):
             with self.subTest(argv=argv):

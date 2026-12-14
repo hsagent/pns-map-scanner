@@ -17,7 +17,9 @@ import tempfile
 from threading import Event, Thread
 from time import monotonic
 
-from .connections import capture_arguments, find_game_connection, find_game_connections
+from .connections import (
+    capture_arguments, find_capture_interfaces, find_game_connection, find_game_connections,
+)
 from .map_session import MapSession
 from .schema import ShapeLimits
 from .storage import PlayerStore
@@ -29,6 +31,7 @@ def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description="PNS Map Scanner — passive schema discovery")
     mode = result.add_mutually_exclusive_group(required=True)
     mode.add_argument("--list-connections", action="store_true")
+    mode.add_argument("--list-interfaces", action="store_true")
     mode.add_argument("--listen", action="store_true")
     result.add_argument("--source", choices=("auto", "pc", "ldplayer"), default="auto")
     result.add_argument("--port", type=int, choices=(8013, 8085), default=8013)
@@ -199,6 +202,11 @@ def main(argv: list[str] | None = None, *, _dedicated_host: bool = False) -> int
                     _emit({"source": item.source, "pid": item.process_id,
                            "local_ip": item.local_ip, "local_port": item.local_port,
                            "remote_ip": item.remote_ip, "remote_port": item.remote_port})
+            return 0
+        if args.list_interfaces:
+            for iface in find_capture_interfaces():
+                _emit({"device": iface.device, "friendly_name": iface.friendly_name,
+                       "ipv4_addresses": list(iface.ipv4_addresses)})
             return 0
         if not 0 <= args.duration <= 300:
             raise ValueError()

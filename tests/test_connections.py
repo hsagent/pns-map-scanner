@@ -2,16 +2,18 @@ from __future__ import annotations
 
 import ctypes
 from dataclasses import replace
+from pathlib import Path
 import socket
 import struct
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
 from pns_map_scanner import connections
 from pns_map_scanner.connections import (
-    GameConnection, capture_arguments, classify_capture_owner,
-    find_game_connection, find_game_connections, normalize_capture_interface,
-    select_game_connection,
+    CaptureInterface, GameConnection, capture_arguments, classify_capture_owner,
+    find_game_connection, find_game_connections, find_tshark_candidates,
+    match_interface_for_ip, normalize_capture_interface, select_game_connection,
 )
 
 
@@ -159,3 +161,46 @@ class TcpOwnershipBufferTests(unittest.TestCase):
                 find_game_connections()
         with self.assertRaisesRegex(ValueError, "game ports"):
             find_game_connections(443)
+
+
+class CaptureDiscoveryTests(unittest.TestCase):
+    def test_interfaces_normalize_filter_down_loopback_and_match_ip_uniquely(self):
+        records = [
+            ("{00112233-4455-6677-8899-aabbccddeeff}", "Ethernet", 1, ["192.0.2.10", "127.0.0.1"]),
+            ("{11111111-2222-3333-4444-555555555555}", "Wi-Fi", 2, ["192.0.2.20"]),  # down
+            ("{22222222-3333-4444-5555-666666666666}", "Loopback", 1, ["127.0.0.1"]),
+            ("{33333333-4444-5555-6666-777777777777}", "VPN", 1, ["198.51.100.5"]),
+        ]
+        ifaces = connections._interfaces_from_adapter_records(records)
+        self.assertEqual([i.friendly_name for i in ifaces], ["Ethernet", "VPN"])
+        self.assertEqual(ifaces[0].device, r"\Device\NPF_{00112233-4455-6677-8899-AABBCCDDEEFF}")
+        self.assertEqual(ifaces[0].ipv4_addresses, ("192.0.2.10",))
+        self.assertIn("192.0.2.10", ifaces[0].label)
+        self.assertEqual(match_interface_for_ip(ifaces, "192.0.2.10"), ifaces[0])
+        self.assertIsNone(match_interface_for_ip(ifaces, "192.0.2.99"))
+
+        dup = CaptureInterface(
+            r"\Device\NPF_{99999999-4444-5555-6666-777777777777}",
+            "Duplicate",
+            ("192.0.2.10",),
+        )
+        self.assertIsNone(match_interface_for_ip((*ifaces, dup), "192.0.2.10"))
+
+    def test_find_tshark_candidates_discovers_standard_and_portable_without_executing(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            prog = root / "ProgramFiles"
+            std_tshark = prog / "Wireshark" / "tshark.exe"
+            std_tshark.parent.mkdir(parents=True)
+            std_tshark.write_bytes(b"")
+
+            drive = root / "DriveE"
+            port_tshark = drive / "WiresharkPortable64_4.6" / "WiresharkPortable64" / "App" / "Wireshark" / "tshark.exe"
+            port_tshark.parent.mkdir(parents=True)
+            port_tshark.write_bytes(b"")
+
+            found = find_tshark_candidates(
+                search_roots=(drive,),
+                env={"ProgramFiles": str(prog), "PATH": ""},
+            )
+            self.assertEqual(found, (std_tshark.resolve(), port_tshark.resolve()))

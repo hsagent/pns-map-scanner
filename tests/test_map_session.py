@@ -46,7 +46,7 @@ def _castle(
             "playerName": name,
             "cityLevel": level,
             "unionId": union_id,
-            "unionTag": "TAG",
+            "codeName": "TAG",
             "unionName": "Synthetic Union",
             "shieldEnd": shield_end,
             "hasShield": has_shield,
