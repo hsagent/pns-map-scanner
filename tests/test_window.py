@@ -13,6 +13,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, Qt
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from pns_map_scanner.models import ImportResult, Player, PlayerFilter
+from pns_map_scanner.shield import format_shield_end_local
 from pns_map_scanner.storage import PlayerStore
 from pns_map_scanner.window import ScannerWindow
 
@@ -246,6 +247,73 @@ class ScannerWindowTests(unittest.TestCase):
                 self.assertEqual(store.count_players(), 2)
             finally:
                 window.close()
+
+    def test_active_shield_shows_end_time_and_transitions_to_none_when_expired(self):
+        base_ms = 1_797_271_500_000
+        end_soon_ms = base_ms + 5_000
+        end_later_ms = base_ms + 20_000
+        store = FakeStore([
+            sample_player(player_key=1, player_name="A Soon", shield_end_ms=end_soon_ms, observed_has_shield=True),
+            sample_player(player_key=2, player_name="B Later", shield_end_ms=end_later_ms, observed_has_shield=True),
+            sample_player(player_key=3, player_name="C Boundary", shield_end_ms=base_ms, observed_has_shield=True),
+            sample_player(player_key=4, player_name="D Past", shield_end_ms=base_ms - 10_000, observed_has_shield=True),
+        ])
+        with patch("pns_map_scanner.window.current_time_ms", return_value=base_ms):
+            window = self.make_window(store)
+
+        def shield_by_key():
+            return {
+                window.table.item(row, 0).data(Qt.ItemDataRole.UserRole): window.table.item(row, 5)
+                for row in range(window.table.rowCount())
+            }
+
+        self.assertTrue(window.shield_timer.isActive())
+        items = shield_by_key()
+        self.assertEqual(items[1].text(), format_shield_end_local(end_soon_ms))
+        self.assertEqual(items[2].text(), format_shield_end_local(end_later_ms))
+        self.assertEqual(items[3].text(), "Нет")
+        self.assertEqual(items[4].text(), "Нет")
+        self.assertIn("Щит истёк:", items[4].toolTip())
+
+        # Sort ascending by "Щит до": "Нет" (0) comes before active future timestamps.
+        window.table.sortItems(5, Qt.SortOrder.AscendingOrder)
+        self.assertEqual(
+            [window.table.item(row, 5).text() for row in range(4)],
+            ["Нет", "Нет", format_shield_end_local(end_soon_ms), format_shield_end_local(end_later_ms)],
+        )
+
+        # Advance offline clock past first shield; cell flips to "Нет" without DB reload.
+        read_count_before = len(store.read_calls)
+        updated = window.refresh_expired_shields(now_ms=end_soon_ms)
+        self.assertEqual(updated, 1)
+        self.assertEqual(len(store.read_calls), read_count_before)
+        items = shield_by_key()
+        self.assertEqual(items[1].text(), "Нет")
+        self.assertIn("Щит истёк:", items[1].toolTip())
+        self.assertEqual(items[2].text(), format_shield_end_local(end_later_ms))
+        self.assertTrue(window.shield_timer.isActive())
+
+        # Advance offline clock past last active shield; cell flips to "Нет" and timer stops.
+        updated_last = window.refresh_expired_shields(now_ms=end_later_ms)
+        self.assertEqual(updated_last, 1)
+        items = shield_by_key()
+        self.assertEqual(items[2].text(), "Нет")
+        self.assertFalse(window.shield_timer.isActive())
+
+    def test_shield_timer_stops_on_clear_table_and_close(self):
+        base_ms = 1_797_271_500_000
+        store = FakeStore([
+            sample_player(player_key=1, shield_end_ms=base_ms + 60_000, observed_has_shield=True),
+        ])
+        with patch("pns_map_scanner.window.current_time_ms", return_value=base_ms):
+            window = self.make_window(store)
+            self.assertTrue(window.shield_timer.isActive())
+            window.clear_table()
+            self.assertFalse(window.shield_timer.isActive())
+            window.load_all()
+            self.assertTrue(window.shield_timer.isActive())
+            window.close()
+            self.assertFalse(window.shield_timer.isActive())
 
 
 if __name__ == "__main__":

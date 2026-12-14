@@ -14,7 +14,11 @@ from PySide6.QtWidgets import (
 )
 
 from .models import PlayerFilter
+from .shield import current_time_ms, format_shield_end_local, shield_cell_state
 from .storage import PlayerStore
+
+_SHIELD_END_ROLE = Qt.ItemDataRole.UserRole + 1
+_SHIELD_FLAG_ROLE = Qt.ItemDataRole.UserRole + 2
 
 
 SCANNER_STYLE = """
@@ -61,15 +65,14 @@ def _text(value) -> str:
 def _timestamp(value: int | None) -> str:
     if value is None or value <= 0:
         return "Нет"
-    try:
-        return datetime.fromtimestamp(value / 1000).astimezone().strftime("%d.%m.%Y %H:%M")
-    except (ValueError, OverflowError, OSError):
-        return "Неизвестно"
+    formatted = format_shield_end_local(value)
+    return "Неизвестно" if formatted is None else formatted
 
 
 class ScannerWindow(QMainWindow):
     PAGE_SIZE = 500
     POLL_MS = 3000
+    SHIELD_REFRESH_MS = 1000
 
     def __init__(self, store: PlayerStore, source: Path | None = None) -> None:
         super().__init__()
@@ -85,6 +88,9 @@ class ScannerWindow(QMainWindow):
         self.poll_timer = QTimer(self)
         self.poll_timer.setInterval(self.POLL_MS)
         self.poll_timer.timeout.connect(self._poll_source)
+        self.shield_timer = QTimer(self)
+        self.shield_timer.setInterval(self.SHIELD_REFRESH_MS)
+        self.shield_timer.timeout.connect(self.refresh_expired_shields)
 
         central = QWidget()
         layout = QHBoxLayout(central)
@@ -276,7 +282,7 @@ class ScannerWindow(QMainWindow):
         layout.addLayout(paging)
         layout.addWidget(self._label(
             "Огонь и признаки щита отражают последнее наблюдение; данные могут устареть. "
-            "Сортировка действует в пределах страницы. Время щита показано по местному времени."
+            "Активный щит показывает местное время окончания и после истечения автоматически меняется на «Нет»."
         ))
         return page
 
@@ -464,12 +470,19 @@ class ScannerWindow(QMainWindow):
         self.fire_combo.setCurrentIndex(0)
         self.load_all()
 
-    def _load_page(self) -> None:
+    @staticmethod
+    def _now_ms() -> int:
+        return current_time_ms()
+
+    def _load_page(self, *, now_ms: int | None = None) -> None:
+        snapshot_ms = self._now_ms() if now_ms is None else now_ms
         try:
-            total = self.store.count_players(self._filters)
+            total = self.store.count_players(self._filters, now_ms=snapshot_ms)
             if self._offset >= total:
                 self._offset = max(0, ((total - 1) // self.PAGE_SIZE) * self.PAGE_SIZE)
-            rows = self.store.list_players(self._filters, limit=self.PAGE_SIZE, offset=self._offset)
+            rows = self.store.list_players(
+                self._filters, now_ms=snapshot_ms, limit=self.PAGE_SIZE, offset=self._offset,
+            )
         except (ValueError, OSError, sqlite3.Error):
             self.clear_table()
             self.results_status.setText("Не удалось прочитать базу приложения.")
@@ -478,13 +491,18 @@ class ScannerWindow(QMainWindow):
         self.table.setUpdatesEnabled(False)
         self.table.setSortingEnabled(False)
         try:
-            self._fill_table(rows)
+            has_active_shields = self._fill_table(rows, now_ms=snapshot_ms)
             # Measure once after the batch; continuous ResizeToContents can
             # stall Qt while replacing items in a visible full page.
             self.table.resizeColumnsToContents()
         finally:
             self.table.setSortingEnabled(True)
             self.table.setUpdatesEnabled(True)
+        if has_active_shields:
+            if not self.shield_timer.isActive():
+                self.shield_timer.start()
+        else:
+            self.shield_timer.stop()
         shown = len(rows)
         first = self._offset + 1 if shown else 0
         self.results_status.setText(f"Найдено в базе: {total}. Показаны {first}–{self._offset + shown}.")
@@ -492,15 +510,23 @@ class ScannerWindow(QMainWindow):
         self.previous_button.setEnabled(self._offset > 0)
         self.next_button.setEnabled(self._offset + shown < total)
 
-    def _fill_table(self, rows) -> None:
+    def _fill_table(self, rows, *, now_ms: int | None = None) -> bool:
+        snapshot_ms = self._now_ms() if now_ms is None else now_ms
+        has_active_shields = False
         self.table.clearContents()
         self.table.setRowCount(len(rows))
         for row, player in enumerate(rows):
             coords = f"{player.x}, {player.y}" if player.x is not None and player.y is not None else "—"
             alliance = player.union_tag or player.union_name
-            shield = _timestamp(player.shield_end_ms)
-            if player.shield_end_ms is None:
-                shield = "Есть (срок неизвестен)" if player.observed_has_shield is True else "Нет" if player.observed_has_shield is False else "—"
+            shield, shield_sort, shield_tip = shield_cell_state(
+                player.shield_end_ms, player.observed_has_shield, now_ms=snapshot_ms,
+            )
+            if (
+                type(player.shield_end_ms) is int
+                and player.shield_end_ms > snapshot_ms
+                and shield_sort is not None
+            ):
+                has_active_shields = True
             fire = "Горит" if player.observed_had_fire is True else "Нет" if player.observed_had_fire is False else "—"
             values = [
                 (_text(player.player_name), player.player_name.casefold()),
@@ -508,16 +534,61 @@ class ScannerWindow(QMainWindow):
                 (_text(alliance), alliance.casefold() if alliance else None),
                 (_text(player.server_id), player.server_id),
                 (coords, (player.x, player.y) if coords != "—" else None),
-                (shield, player.shield_end_ms),
+                (shield, shield_sort),
                 (fire, player.observed_had_fire),
                 (_text(player.last_seen_utc), player.last_seen_utc or None),
                 (_text(player.player_id), self._id_sort_value(player.player_id)),
             ]
             for column, (display, value) in enumerate(values):
                 item = _SortableItem(display, value, key=player.player_key)
-                if column == 7:
+                if column == 5:
+                    item.setData(_SHIELD_END_ROLE, player.shield_end_ms)
+                    item.setData(_SHIELD_FLAG_ROLE, player.observed_has_shield)
+                    if shield_tip:
+                        item.setToolTip(shield_tip)
+                elif column == 7:
                     item.setToolTip("Время последнего наблюдения источником (UTC).")
                 self.table.setItem(row, column, item)
+        return has_active_shields
+
+    def refresh_expired_shields(self, *, now_ms: int | None = None) -> int:
+        snapshot_ms = self._now_ms() if now_ms is None else now_ms
+        still_active = False
+        expired_updates: list[tuple[_SortableItem, str, int | None, str]] = []
+        for row in range(self.table.rowCount()):
+            item = self.table.item(row, 5)
+            if not isinstance(item, _SortableItem):
+                continue
+            end_ms = item.data(_SHIELD_END_ROLE)
+            if type(end_ms) is not int or end_ms <= 0:
+                continue
+            if end_ms > snapshot_ms:
+                if item.sort_value[0] is False:
+                    still_active = True
+                continue
+            if item.text() != "Нет":
+                text, sort_val, tip = shield_cell_state(
+                    end_ms, item.data(_SHIELD_FLAG_ROLE), now_ms=snapshot_ms,
+                )
+                expired_updates.append((item, text, sort_val, tip))
+
+        if expired_updates:
+            was_updates = self.table.updatesEnabled()
+            was_sorting = self.table.isSortingEnabled()
+            self.table.setUpdatesEnabled(False)
+            self.table.setSortingEnabled(False)
+            try:
+                for item, text, sort_val, tip in expired_updates:
+                    item.sort_value = (sort_val is None, sort_val if sort_val is not None else 0)
+                    item.setText(text)
+                    item.setToolTip(tip)
+            finally:
+                self.table.setSortingEnabled(was_sorting)
+                self.table.setUpdatesEnabled(was_updates)
+
+        if not still_active:
+            self.shield_timer.stop()
+        return len(expired_updates)
 
     def next_page(self) -> None:
         if self._offset + self.PAGE_SIZE < self._total:
@@ -530,6 +601,7 @@ class ScannerWindow(QMainWindow):
             self._load_page()
 
     def clear_table(self) -> None:
+        self.shield_timer.stop()
         self.table.setRowCount(0)
         self.results_status.setText("Таблица очищена. Записи остаются в базе.")
         self.page_label.setText("—")
@@ -571,6 +643,7 @@ class ScannerWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self.poll_timer.stop()
+        self.shield_timer.stop()
         super().closeEvent(event)
 
     @staticmethod

@@ -865,6 +865,28 @@ GUI/БД импорт не выполнялся; private reference переда�
   отсутствует (`root_sid_check = absent`), а во всех `10` совпадениях подтверждены
   `city_level_check = match`, `elem_type_check = castle_candidate` (`elemType == 2`),
   `elem_id_check = positive_integer` и `footprint_reference = contains`.
-- Остающиеся проверки перед записью живого потока в `PlayerStore`: единицы `shieldEnd`
-  (секунды vs миллисекунды), стабильность `outer.elemId` для `elemType == 2` и строгий
-  автомат жизненного цикла контекста `19/4 -> 19/5 -> 19/6`.
+- Остающиеся проверки перед записью живого потока в `PlayerStore`: стабильность
+  `outer.elemId` для `elemType == 2` и строгий автомат жизненного цикла контекста
+  `19/4 -> 19/5 -> 19/6`.
+
+## Единицы поля `shieldEnd` и офлайн-расчёт окончания щита — E-049
+
+14 декабря 2026 выполнена ограниченная data-only проверка закреплённого CAB-архива
+(`case-guard` exit 0, `inspect-client-shield-units-v2.py` exit 0, без исполнения
+клиентского кода):
+
+- Во всех `39` найденных Lua `TextAsset` клиента (`WorldMapWarManager`, `WorldMapNameLabelItem`,
+  `WorldMapTileItem`, `WMCastleTile`, `CityBuffData`, `WMWonderNameLabel`,
+  `WMSeasonBuildingNameLabel`, `WMWildWarFortTile`, `WMOverlordTile`, `WMRongWarFortTile` и др.)
+  поле `content.shieldEnd` вычитается и сравнивается напрямую с `ServerTimeManager.instance.curTime`
+  и `LuaTimeManager.systemTime` (Unix-время в **миллисекундах**), а разность `(shieldEnd - curTime)`
+  делится на `1000` перед передачей в `TimeUtils.TimeToHHMMSS*`.
+- Предикат активности щита в клиенте: `shieldEnd > curTime`; при `curTime >= shieldEnd`
+  (а также `shieldEnd == 0`) щит считается неактивным / истёкшим.
+- Таким образом, серверный `content.shieldEnd` и поле `shieldEnd` в legacy `PlayersDB.db`
+  используют единую шкалу Unix-времени в миллисекундах (`shield_end_ms`).
+- В `pns_map_scanner/shield.py` и `pns_map_scanner/window.py` реализован офлайн-расчёт
+  состояния ячейки «Щит до»: при `shield_end_ms > now_ms` отображается местное время
+  окончания (`ДД.ММ.ГГГГ ЧЧ:ММ:СС`), а при `now_ms >= shield_end_ms` секундомер окна
+  автоматически переводит текст ячейки в «Нет» (с сохранением времени истечения в tooltip)
+  и останавливает таймер, когда на странице не остаётся активных щитов.

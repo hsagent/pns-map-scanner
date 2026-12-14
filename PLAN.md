@@ -797,8 +797,26 @@ source review, synthetic checks и guard0 — два слота, затем от
   и `root_sid_check = absent`; во всех 10 совпадениях `city_level_check = match`,
   `elem_type_check = castle_candidate` (`elemType == 2`), `elem_id_check = positive_integer`.
 - Следующие шаги перед подключением живого импорта в GUI/БД сканера:
-  1. Проверить единицы измерения `shieldEnd` на живом или локальном клиентском обработчике
-     (миллисекунды vs секунды Unix-времени) и повторимость `outer.elemId` для `elemType == 2`.
+  1. Проверить повторимость `outer.elemId` для `elemType == 2`.
   2. Реализовать конечный автомат сессионного контекста карты (`19/4` с `result == 0` и
      `mapType == 0` открывает контекст `sid`; `19/6` `LEFT_ASSIGN_MAP` и любой разрыв/сброс
      потока сбрасывают контекст; `19/5` без активного `19/4` не записывается в БД).
+
+## Офлайн-расчёт окончания щита и автообновление таблицы — 14 декабря 2026 (E-049)
+
+- **E-049 (офлайн-проверка единиц `content.shieldEnd`):** по закреплённому CAB-архиву
+  клиента (`case-guard` exit 0, `inspect-client-shield-units-v2.py` exit 0, `39` Lua
+  `TextAsset`) подтверждено, что серверное поле `content.shieldEnd` хранит Unix-время
+  в **миллисекундах** — в тех же единицах, что `ServerTimeManager.instance.curTime`,
+  `LuaTimeManager.systemTime` и поле `shieldEnd` в legacy `PlayersDB.db`. Предикат
+  активного щита: `shield_end_ms > now_ms`; при `now_ms >= shield_end_ms` щит снят.
+- **Обновление GUI и модуля `shield.py`:** добавлен pure-модуль `pns_map_scanner/shield.py`
+  (`parse_wire_shield_end_ms`, `is_shield_active`, `format_shield_end_local`,
+  `shield_cell_state`) и посекундный офлайн-таймер `shield_timer` в `ScannerWindow`
+  (`pns_map_scanner/window.py`). Пока `shield_end_ms > now_ms`, колонка «Щит до»
+  показывает местное время окончания (`ДД.ММ.ГГГГ ЧЧ:ММ:СС`); как только наступает
+  `now_ms >= shield_end_ms`, строка в таблице автоматически меняет значение «Щит до»
+  на «Нет» без повторного чтения SQLite, а когда активных щитов на странице больше нет,
+  таймер останавливается.
+- **Тесты:** полный набор увеличен до **352 тестов** (`351` выполнен, `1` Windows
+  symlink skip, `OK`, `exit 0`).
