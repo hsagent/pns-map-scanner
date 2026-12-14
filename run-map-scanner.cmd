@@ -3,6 +3,7 @@ setlocal
 set "ROOT=%~dp0"
 pushd "%ROOT%"
 set "PYTHONPATH=%ROOT%"
+set "SCANNER_HOME=%ROOT%"
 if not defined SCANNER_PYTHON set "SCANNER_PYTHON=%ROOT%.venv\Scripts\python.exe"
 if not exist "%SCANNER_PYTHON%" (
   echo Set SCANNER_PYTHON to an existing Python with PySide6, or install a local .venv. 1>&2

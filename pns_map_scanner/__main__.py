@@ -7,13 +7,22 @@ import sys
 from pathlib import Path
 
 
+def application_directory() -> Path:
+    """Return the launcher / installation directory (or CWD when installed into site-packages)."""
+    env_home = os.environ.get("SCANNER_HOME", "").strip()
+    if env_home:
+        return Path(env_home).expanduser().resolve()
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    package_parent = Path(__file__).resolve().parent.parent
+    if package_parent.name.lower() in ("site-packages", "dist-packages"):
+        return Path.cwd().resolve()
+    return package_parent
+
+
 def default_database_path() -> Path:
-    """Use a writable per-user directory, never an installed bot database."""
-    local = os.environ.get("LOCALAPPDATA")
-    if local:
-        return Path(local) / "PNS Map Scanner" / "players.db"
-    data = os.environ.get("XDG_DATA_HOME")
-    return (Path(data) if data else Path.home() / ".local" / "share") / "pns-map-scanner" / "players.db"
+    """Create and use players.db in the launcher / installation directory by default."""
+    return application_directory() / "players.db"
 
 
 def parser() -> argparse.ArgumentParser:

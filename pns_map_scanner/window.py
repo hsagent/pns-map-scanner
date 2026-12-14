@@ -373,9 +373,15 @@ class ScannerWindow(QMainWindow):
         body = QWidget()
         layout = QVBoxLayout(body)
         layout.addWidget(self._label("Параметры сканера", heading=True))
+        db_group = QGroupBox("Расположение базы данных сканера")
+        db_layout = QVBoxLayout(db_group)
+        self.db_path_edit = QLineEdit(str(getattr(self.store, "path", "")))
+        self.db_path_edit.setReadOnly(True)
+        self.db_path_edit.setPlaceholderText("Путь к собственной базе данных…")
+        db_layout.addWidget(self.db_path_edit)
+        layout.addWidget(db_group)
         layout.addWidget(self._label(
-            "Эти параметры сохраняются для следующего этапа. Устройство и координаты "
-            "будут доступны после подключения управления картой."
+            "Параметры ниже сохраняются для этапа автоматического обхода карты."
         ))
         self.setting_widgets = {}
         groups = (
