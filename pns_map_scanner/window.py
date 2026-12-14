@@ -27,6 +27,15 @@ _SHIELD_END_ROLE = Qt.ItemDataRole.UserRole + 1
 _SHIELD_FLAG_ROLE = Qt.ItemDataRole.UserRole + 2
 
 
+def _console_python_executable(executable: str | None = None) -> str:
+    current = Path(executable or sys.executable)
+    if current.name.lower() == "pythonw.exe":
+        candidate = current.with_name("python.exe")
+        if candidate.is_file():
+            return str(candidate)
+    return str(current)
+
+
 SCANNER_STYLE = """
 QWidget { background: #1c1f23; color: #e5e9ed; font-size: 13px; }
 QMainWindow { background: #171a1e; }
@@ -660,7 +669,7 @@ class ScannerWindow(QMainWindow):
         self._persist_live_monitor_settings()
         process = QProcess(self)
         process.setWorkingDirectory(str(Path(__file__).resolve().parent.parent))
-        process.setProgram(sys.executable)
+        process.setProgram(_console_python_executable())
         process.setArguments(args)
         process.readyReadStandardOutput.connect(self._on_live_monitor_stdout)
         process.finished.connect(self._on_live_monitor_finished)

@@ -395,6 +395,19 @@ class ScannerWindowTests(unittest.TestCase):
             window.live_interface_combo.setCurrentIndex(vpn_idx)
             self.assertEqual(window.live_interface_edit.text(), iface_vpn.device)
 
+    def test_console_python_executable_prefers_python_exe_over_pythonw(self):
+        from pns_map_scanner.window import _console_python_executable
+
+        with tempfile.TemporaryDirectory() as directory:
+            scripts = Path(directory)
+            python_exe = scripts / "python.exe"
+            pythonw_exe = scripts / "pythonw.exe"
+            pythonw_exe.write_bytes(b"")
+            self.assertEqual(_console_python_executable(str(pythonw_exe)), str(pythonw_exe))
+            python_exe.write_bytes(b"")
+            self.assertEqual(_console_python_executable(str(pythonw_exe)), str(python_exe))
+            self.assertEqual(_console_python_executable(str(python_exe)), str(python_exe))
+
 
 if __name__ == "__main__":
     unittest.main()

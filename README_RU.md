@@ -7,16 +7,13 @@
 
 ## Запуск
 
-Можно использовать уже установленный Python с PySide6, указав путь
-в переменной текущего PowerShell (пример для этой машины):
+В папке сканера достаточно запустить [run-map-scanner.cmd](run-map-scanner.cmd) (двойным кликом в Проводнике или из консоли):
 
-```powershell
-$env:SCANNER_PYTHON = "I:/reverse-skill-main/pns/reconstructed/.venv/Scripts/python.exe"
-.\run-map-scanner.cmd
+```cmd
+run-map-scanner.cmd
 ```
 
-Если `SCANNER_PYTHON` не задан, launcher ищет `.venv/Scripts/python.exe`
-в папке сканера. Глобальные настройки и `PATH` не меняются.
+Лаунчер использует локальный `.venv\Scripts\pythonw.exe` (при запуске без аргументов окно консоли сразу закрывается, остаётся только графическое окно сканера). Для вывода справки или запуска в консольном режиме передайте аргументы (например, `run-map-scanner.cmd --help`) или задайте `SCANNER_CONSOLE=1`. При необходимости внешний интерпретатор с `PySide6-Essentials` можно переопределить через `SCANNER_PYTHON`. Глобальные настройки и `PATH` не меняются.
 
 База приложения по умолчанию: `%LOCALAPPDATA%/PNS Map Scanner/players.db`.
 Путь можно задать параметром `--db`. Не выбирайте оригинальную базу бота
