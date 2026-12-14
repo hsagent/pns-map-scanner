@@ -845,3 +845,26 @@ GUI/БД импорт не выполнялся; private reference переда�
   `decompressed_frames` в `summary` и использует расширенные ограниченные лимиты
   (`512 KiB`, `512` элементов массива, `32768` узлов) для крупных ответов карты.
   `handler_success` и `context_authority` остаются `unconfirmed` до живого наблюдения `19/4`.
+
+## Живое подтверждение `19/4` (`ENTER_ASSIGN_MAP`) и `root.sid` — E-048
+
+14 декабря 2026 выполнен один пассивный 60-секундный захват (`exit 0`, `duration_elapsed`,
+`watchdog: false`, cleanup `tshark`/`dumpcap`/`TEMP` подтверждён):
+
+- Принято `126` JSON-кадров (`0` отклонённых, `pending_bytes = 0`), из них `4` сжатых кадра
+  (`header[42] & 1 == 1`) и все `4` штатно распакованы через RFC 1950 `zlib` (`decompressed_frames = 4`);
+  `opaque_frames = 5` (несжатые не-JSON кадры).
+- **`19/4` (`worldmap_enter`) наблюдался 2 раза** (в паре с двумя `19/6` `LEFT_ASSIGN_MAP`).
+  Оба ответа имели распакованный размер свыше `64 KiB`, прошли полный обход без усечения
+  (`truncated = false`) и подтвердили на живом проводе:
+  - `result_check = zero_success` (`result == 0`);
+  - `map_type_check = world_map_candidate` (`mapType == 0`);
+  - `root_sid_check = match` (`root.sid` в `19/4` точно равен номеру региона карты!).
+- **`19/5` (`worldmap_move`) наблюдался 104 раза** (`0` `incomplete`, `94` `no_match`,
+  `10` `unique_name_xy`): во всех `104` кадрах `result_check = zero_success` и `root.sid`
+  отсутствует (`root_sid_check = absent`), а во всех `10` совпадениях подтверждены
+  `city_level_check = match`, `elem_type_check = castle_candidate` (`elemType == 2`),
+  `elem_id_check = positive_integer` и `footprint_reference = contains`.
+- Остающиеся проверки перед записью живого потока в `PlayerStore`: единицы `shieldEnd`
+  (секунды vs миллисекунды), стабильность `outer.elemId` для `elemType == 2` и строгий
+  автомат жизненного цикла контекста `19/4 -> 19/5 -> 19/6`.

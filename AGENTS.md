@@ -160,9 +160,12 @@
   test пропущен из-за прав Windows. В E-044—E-047 подтверждены предикат
   `GameLuaCommand.FlyErrorCode` (`int32(result) == 0` -> успех, иначе ошибка)
   и распаковка `zlib.ZOutputStream` (`header[42] & 1 == 1` -> RFC 1950 `zlib`)
-  в `SocketConnection.ParseResponse`. Все девять прежних разрешений на
-  live capture (7 ранних + E-041 + E-043) использованы; следующий live capture
-  требует свежего scope. Не представляйте наблюдение за внешней БД как захват
+  в `SocketConnection.ParseResponse`. В живом запуске E-048 впервые распакованы
+  два кадра `19/4` (`worldmap_enter`) с `result_check=zero_success`,
+  `map_type_check=world_map_candidate` и `root_sid_check=match`, а также 104
+  полных `19/5` (`0` incomplete, 10 `unique_name_xy`). Все десять прежних
+  разрешений на live capture использованы; следующий live capture требует
+  свежего scope. Не представляйте наблюдение за внешней БД как захват
   игрового трафика.
 - Не запускайте repository scripts вне разрешённого scope с точной командой
   и раскрытыми побочными эффектами; ранее данное разрешение сохраняется.

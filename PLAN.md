@@ -780,3 +780,25 @@ source review, synthetic checks и guard0 — два слота, затем от
   отдельно согласованный пассивный live run (выход в город и повторный вход на
   карту мира) для наблюдения распакованного `19/4` (`ENTER_ASSIGN_MAP`), `root.sid`
   и единиц поля `shieldEnd`.
+
+## Живое подтверждение распаковки `19/4` и контекста региона `root.sid` — 14 декабря 2026 (E-048)
+
+- Выполнен один пассивный 60-секундный проверочный запуск (`exit 0`, `duration_elapsed`,
+  `watchdog: false`, cleanup подтверждён): `1093` TCP-записи (`1 418 371` байт) дали
+  `126` принятых JSON-кадров, `0` отклонённых, `pending_bytes = 0`, `compressed_frames = 4`,
+  `decompressed_frames = 4`, `opaque_frames = 5`.
+- **Маршрут `19/4` (`worldmap_enter`) впервые подтверждён на живом трафике (2 раза):**
+  оба кадра распакованы из RFC 1950 `zlib` без усечения (`truncated = false`, размер после
+  распаковки `> 64 KiB`) и показали `result_check = zero_success`,
+  `map_type_check = world_map_candidate` (`mapType == 0`) и **`root_sid_check = match`**
+  (корневой `sid` точно совпадает с регионом эталонного города!).
+- **Маршрут `19/5` (`worldmap_move`) наблюдался 104 раза без единого `incomplete`**
+  (`94` `no_match`, `10` `unique_name_xy`): во всех 104 кадрах `result_check = zero_success`
+  и `root_sid_check = absent`; во всех 10 совпадениях `city_level_check = match`,
+  `elem_type_check = castle_candidate` (`elemType == 2`), `elem_id_check = positive_integer`.
+- Следующие шаги перед подключением живого импорта в GUI/БД сканера:
+  1. Проверить единицы измерения `shieldEnd` на живом или локальном клиентском обработчике
+     (миллисекунды vs секунды Unix-времени) и повторимость `outer.elemId` для `elemType == 2`.
+  2. Реализовать конечный автомат сессионного контекста карты (`19/4` с `result == 0` и
+     `mapType == 0` открывает контекст `sid`; `19/6` `LEFT_ASSIGN_MAP` и любой разрыв/сброс
+     потока сбрасывают контекст; `19/5` без активного `19/4` не записывается в БД).
