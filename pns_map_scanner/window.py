@@ -95,6 +95,7 @@ class ScannerWindow(QMainWindow):
         self._offset = 0
         self._total = 0
         self._filters = PlayerFilter()
+        self._resetting_filters = False
         self._refreshing = False
         self._live_process: QProcess | None = None
         self._live_stdout_buffer = b""
@@ -229,11 +230,10 @@ class ScannerWindow(QMainWindow):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.addWidget(self._label("Автоматическое сканирование карты", heading=True))
-        layout.addWidget(self._label("Захват трафика и перемещение карты — следующий этап."))
+        layout.addWidget(self._label("Автоматический обход карты отложен для следующих этапов разработки."))
         layout.addWidget(self._label(
-            "Сейчас доступно наблюдение за готовой базой на странице «Ручное сканирование». "
-            "Для самостоятельного сканирования нужно подтвердить JSON карты и откалибровать "
-            "перемещения выбранного устройства."
+            "Пассивный захват живого трафика карты (19/4 → 19/5 → 19/6) и наблюдение за внешней базой "
+            "доступны на вкладке «Ручное сканирование»."
         ))
         start = QPushButton("Начать автосканирование")
         start.setEnabled(False)
@@ -258,17 +258,22 @@ class ScannerWindow(QMainWindow):
         filters.setContentsMargins(0, 0, 0, 0)
         self.name_edit = QLineEdit()
         self.name_edit.setPlaceholderText("Часть имени игрока…")
+        self.name_edit.textChanged.connect(self._on_filter_changed)
         self.name_edit.returnPressed.connect(self.apply_filters)
         filters.addWidget(self.name_edit, 0, 0, 1, 8)
         self.alliance_mode = QComboBox()
         for text, value in (("Содержит", "contains"), ("Совпадает", "equals"), ("Исключить", "excludes")):
             self.alliance_mode.addItem(text, value)
+        self.alliance_mode.currentIndexChanged.connect(self._on_filter_changed)
         self.alliance_edit = QLineEdit()
         self.alliance_edit.setPlaceholderText("Тег альянса; список через запятую")
+        self.alliance_edit.textChanged.connect(self._on_filter_changed)
         self.alliance_edit.returnPressed.connect(self.apply_filters)
         self.case_sensitive = QCheckBox("Учитывать регистр")
+        self.case_sensitive.toggled.connect(self._on_filter_changed)
         self.region_spin = self._spin(0, 999999, 0)
         self.region_spin.setSpecialValueText("Все")
+        self.region_spin.valueChanged.connect(self._on_filter_changed)
         filters.addWidget(QLabel("Альянс"), 1, 0)
         filters.addWidget(self.alliance_mode, 1, 1)
         filters.addWidget(self.alliance_edit, 1, 2, 1, 3)
@@ -279,12 +284,16 @@ class ScannerWindow(QMainWindow):
         self.level_max = self._spin(0, 999, 0)
         self.level_min.setSpecialValueText("Любой")
         self.level_max.setSpecialValueText("Любой")
+        self.level_min.valueChanged.connect(self._on_filter_changed)
+        self.level_max.valueChanged.connect(self._on_filter_changed)
         self.shield_combo = QComboBox()
         for text, value in (("Все", "all"), ("Со щитом", "active"), ("Нет", "none"), ("Истёк", "expired")):
             self.shield_combo.addItem(text, value)
+        self.shield_combo.currentIndexChanged.connect(self._on_filter_changed)
         self.fire_combo = QComboBox()
         for text, value in (("Все", "all"), ("Горит", "yes"), ("Нет", "no")):
             self.fire_combo.addItem(text, value)
+        self.fire_combo.currentIndexChanged.connect(self._on_filter_changed)
         filters.addWidget(QLabel("Уровень от"), 2, 0)
         filters.addWidget(self.level_min, 2, 1)
         filters.addWidget(QLabel("до"), 2, 2)
@@ -301,7 +310,7 @@ class ScannerWindow(QMainWindow):
         for index, (text, slot, primary, danger) in enumerate((
             ("Импорт базы…", self._import_dialog, False, False),
             ("Все игроки", self.load_all, True, False),
-            ("По фильтрам", self.apply_filters, False, False),
+            ("Обновить таблицу", self.apply_filters, False, False),
             ("Сбросить фильтры", self.reset_filters, False, False),
             ("Очистить таблицу", self.clear_table, False, False),
             ("Удалить выбранных", self.delete_selected, False, False),
@@ -324,6 +333,7 @@ class ScannerWindow(QMainWindow):
         self.table.verticalHeader().setVisible(False)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.table.setColumnHidden(7, True)
         self.table.setColumnHidden(8, True)
         self.table.setColumnWidth(0, 210)
         layout.addWidget(self.table, 1)
@@ -331,12 +341,15 @@ class ScannerWindow(QMainWindow):
         self.previous_button = self._button("← Назад", self.previous_page)
         self.next_button = self._button("Далее →", self.next_page)
         self.page_label = QLabel()
+        self.show_seen = QCheckBox("Наблюдение")
+        self.show_seen.toggled.connect(self._toggle_seen_column)
         self.show_ids = QCheckBox("ID игроков")
-        self.show_ids.toggled.connect(lambda show: self.table.setColumnHidden(8, not show))
+        self.show_ids.toggled.connect(self._toggle_id_column)
         paging.addWidget(self.previous_button)
         paging.addWidget(self.page_label)
         paging.addWidget(self.next_button)
         paging.addStretch()
+        paging.addWidget(self.show_seen)
         paging.addWidget(self.show_ids)
         layout.addLayout(paging)
         layout.addWidget(self._label(
@@ -799,6 +812,21 @@ class ScannerWindow(QMainWindow):
                     datetime.now().strftime("%H:%M:%S") + "  " + message
                 )
 
+    def _on_filter_changed(self, *_args) -> None:
+        if self._resetting_filters:
+            return
+        self.apply_filters()
+
+    def _toggle_seen_column(self, show: bool) -> None:
+        self.table.setColumnHidden(7, not show)
+        if show:
+            self.table.resizeColumnToContents(7)
+
+    def _toggle_id_column(self, show: bool) -> None:
+        self.table.setColumnHidden(8, not show)
+        if show:
+            self.table.resizeColumnToContents(8)
+
     def apply_filters(self) -> None:
         low, high = self.level_min.value(), self.level_max.value()
         if low and high and low > high:
@@ -814,20 +842,24 @@ class ScannerWindow(QMainWindow):
         self._load_page()
 
     def load_all(self) -> None:
+        self.reset_filters()
+
+    def reset_filters(self) -> None:
+        self._resetting_filters = True
+        try:
+            self.name_edit.clear()
+            self.alliance_edit.clear()
+            self.alliance_mode.setCurrentIndex(0)
+            self.case_sensitive.setChecked(False)
+            for spin in (self.region_spin, self.level_min, self.level_max):
+                spin.setValue(0)
+            self.shield_combo.setCurrentIndex(0)
+            self.fire_combo.setCurrentIndex(0)
+        finally:
+            self._resetting_filters = False
         self._filters = PlayerFilter()
         self._offset = 0
         self._load_page()
-
-    def reset_filters(self) -> None:
-        self.name_edit.clear()
-        self.alliance_edit.clear()
-        self.alliance_mode.setCurrentIndex(0)
-        self.case_sensitive.setChecked(False)
-        for spin in (self.region_spin, self.level_min, self.level_max):
-            spin.setValue(0)
-        self.shield_combo.setCurrentIndex(0)
-        self.fire_combo.setCurrentIndex(0)
-        self.load_all()
 
     @staticmethod
     def _now_ms() -> int:

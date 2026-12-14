@@ -408,6 +408,42 @@ class ScannerWindowTests(unittest.TestCase):
             self.assertEqual(_console_python_executable(str(pythonw_exe)), str(python_exe))
             self.assertEqual(_console_python_executable(str(python_exe)), str(python_exe))
 
+    def test_filters_apply_immediately_and_observation_column_is_hidden_by_default(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            store = PlayerStore(Path(temporary) / "instant.db")
+            store.initialize()
+            store.upsert_players([
+                sample_player(player_id="10", player_name="Alpha", union_tag="AAA", city_level=30, server_id=1037),
+                sample_player(player_id="20", player_name="Bravo", union_tag="BBB", city_level=22, server_id=1037),
+                sample_player(player_id="30", player_name="Charlie", union_tag="AAA", city_level=15, server_id=1038),
+            ])
+            window = self.make_window(store)
+            self.assertTrue(window.table.isColumnHidden(7))
+            self.assertTrue(window.table.isColumnHidden(8))
+            window.show_seen.setChecked(True)
+            self.assertFalse(window.table.isColumnHidden(7))
+            window.show_seen.setChecked(False)
+            self.assertTrue(window.table.isColumnHidden(7))
+
+            self.assertEqual(window.table.rowCount(), 3)
+            # Changing alliance, level, or name filters updates the table immediately without clicking a button.
+            window.alliance_edit.setText("AAA")
+            self.assertEqual(window.table.rowCount(), 2)
+            window.level_min.setValue(25)
+            self.assertEqual(window.table.rowCount(), 1)
+            self.assertEqual(window.table.item(0, 0).text(), "Alpha")
+            window.name_edit.setText("NoMatch")
+            self.assertEqual(window.table.rowCount(), 0)
+
+            # Resetting filters restores all rows cleanly in one reload and clears widgets.
+            with patch.object(store, "count_players", wraps=store.count_players) as count_spy:
+                window.reset_filters()
+                self.assertEqual(count_spy.call_count, 1)
+            self.assertEqual(window.table.rowCount(), 3)
+            self.assertEqual(window.name_edit.text(), "")
+            self.assertEqual(window.alliance_edit.text(), "")
+            self.assertEqual(window.level_min.value(), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
