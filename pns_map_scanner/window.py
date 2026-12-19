@@ -759,8 +759,7 @@ class ScannerWindow(QMainWindow):
             raise ValueError("Укажите интерфейс Npcap (например, \\Device\\NPF_{...}).")
         if store_path is None:
             raise ValueError("База данных приложения недоступна для живого захвата.")
-        return [
-            "-B", "-X", "utf8", "-m", "pns_map_scanner.monitor",
+        monitor_args = [
             "--listen",
             "--db", str(Path(store_path)),
             "--source", str(self.live_source_combo.currentData()),
@@ -769,6 +768,9 @@ class ScannerWindow(QMainWindow):
             "--interface", interface,
             "--duration", "0",
         ]
+        if getattr(sys, "frozen", False):
+            return ["--monitor", *monitor_args]
+        return ["-B", "-X", "utf8", "-m", "pns_map_scanner.monitor", *monitor_args]
 
     def _persist_live_monitor_settings(self) -> None:
         try:
@@ -794,8 +796,12 @@ class ScannerWindow(QMainWindow):
             return
         self._persist_live_monitor_settings()
         process = QProcess(self)
-        process.setWorkingDirectory(str(Path(__file__).resolve().parent.parent))
-        process.setProgram(_console_python_executable())
+        if getattr(sys, "frozen", False):
+            process.setWorkingDirectory(str(Path(sys.executable).resolve().parent))
+            process.setProgram(sys.executable)
+        else:
+            process.setWorkingDirectory(str(Path(__file__).resolve().parent.parent))
+            process.setProgram(_console_python_executable())
         process.setArguments(args)
         process.readyReadStandardOutput.connect(self._on_live_monitor_stdout)
         process.finished.connect(self._on_live_monitor_finished)

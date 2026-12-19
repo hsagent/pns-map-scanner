@@ -7,6 +7,18 @@
 
 ## Запуск
 
+### Готовый `.exe` (Windows x64)
+
+Скачайте `PNSMapScanner.exe` из раздела [Releases на GitHub](https://github.com/hsagent/pns-map-scanner/releases/latest), поместите в любую удобную папку и запустите двойным кликом. База `players.db` создаётся и выбирается автоматически рядом с `PNSMapScanner.exe`, окно консоли не открывается. Для живого захвата трафика карты нужен установленный (или portable) Wireshark/TShark + Npcap.
+
+Собрать `dist\PNSMapScanner.exe` самостоятельно из исходников (при установленном `pyinstaller` в `.venv`):
+
+```cmd
+scripts\build-exe.cmd
+```
+
+### Запуск из исходников
+
 В папке сканера достаточно запустить [run-map-scanner.cmd](run-map-scanner.cmd) (двойным кликом в Проводнике или из консоли):
 
 ```cmd

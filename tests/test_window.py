@@ -471,6 +471,25 @@ class ScannerWindowTests(unittest.TestCase):
             self.assertEqual(window.active_db_label.text(), "База: second.db")
             self.assertEqual(window.table.rowCount(), 0)
 
+    def test_frozen_mode_builds_self_monitor_arguments(self):
+        import sys
+
+        with tempfile.TemporaryDirectory() as temporary:
+            db_path = Path(temporary) / "scanner.db"
+            fake_tshark = Path(temporary) / "tshark.exe"
+            fake_tshark.write_bytes(b"")
+            store = PlayerStore(db_path)
+            store.initialize()
+            window = self.make_window(store)
+            window.live_tshark_edit.setText(str(fake_tshark))
+            window.live_interface_edit.setText(r"\Device\NPF_{01234567-89ab-cdef-0123-456789abcdef}")
+            with patch.object(sys, "frozen", True, create=True):
+                args = window.build_live_monitor_arguments()
+            self.assertEqual(args[0], "--monitor")
+            self.assertIn("--listen", args)
+            self.assertNotIn("-m", args)
+            self.assertIn(str(db_path.resolve()), args)
+
 
 if __name__ == "__main__":
     unittest.main()

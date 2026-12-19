@@ -59,3 +59,11 @@ class EntrypointTests(unittest.TestCase):
             with patch("sys.stderr"):
                 self.assertEqual(main(["--db", str(path), "--source", str(path)]), 2)
             self.assertEqual(path.read_bytes(), b"untouched")
+
+    def test_monitor_submode_dispatches_directly_to_monitor_main(self):
+        with patch("pns_map_scanner.monitor.main", return_value=0) as monitor_main:
+            self.assertEqual(main(["--monitor", "--list-interfaces"]), 0)
+            monitor_main.assert_called_once_with(["--list-interfaces"], _dedicated_host=False)
+        with patch("pns_map_scanner.monitor.main", return_value=0) as monitor_main:
+            self.assertEqual(main(["--monitor", "--listen"], _dedicated_host=True), 0)
+            monitor_main.assert_called_once_with(["--listen"], _dedicated_host=True)

@@ -27,6 +27,14 @@ Standalone local player database and passive world-map traffic scanner (`PySide6
 
 ## Quick Start
 
+### Option 1 — Prebuilt Windows Executable (Recommended)
+
+1. Download `PNSMapScanner.exe` from the [latest GitHub Release](https://github.com/hsagent/pns-map-scanner/releases/latest).
+2. Place `PNSMapScanner.exe` in any writable folder and double-click it — `players.db` is created and selected automatically right next to the `.exe`.
+3. For live passive map capture, make sure Wireshark/TShark + Npcap are installed (auto-detected on startup).
+
+### Option 2 — Run or Build from Source
+
 1. Create a virtual environment in the project folder and install dependencies:
 
    ```powershell
@@ -38,6 +46,12 @@ Standalone local player database and passive world-map traffic scanner (`PySide6
 
    ```cmd
    run-map-scanner.cmd
+   ```
+
+3. Build the standalone `dist\PNSMapScanner.exe` locally (requires `pyinstaller` in `.venv`):
+
+   ```cmd
+   scripts\build-exe.cmd
    ```
 
 ## CLI Diagnostics & Tests

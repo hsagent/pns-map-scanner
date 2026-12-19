@@ -32,8 +32,19 @@ def parser() -> argparse.ArgumentParser:
     return result
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = parser().parse_args(argv)
+def main(argv: list[str] | None = None, *, _dedicated_host: bool = False) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] == "--monitor":
+        if sys.stdout is not None and hasattr(sys.stdout, "reconfigure"):
+            try:
+                sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+            except OSError:
+                pass
+        from .monitor import main as monitor_main
+
+        return monitor_main(raw_argv[1:], _dedicated_host=_dedicated_host)
+
+    args = parser().parse_args(raw_argv)
     try:
         destination = (args.db or default_database_path()).expanduser().resolve()
         source = args.source.expanduser().resolve() if args.source else None
@@ -68,4 +79,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(_dedicated_host=True))
