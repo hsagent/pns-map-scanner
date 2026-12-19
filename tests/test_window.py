@@ -490,6 +490,54 @@ class ScannerWindowTests(unittest.TestCase):
             self.assertNotIn("-m", args)
             self.assertIn(str(db_path.resolve()), args)
 
+    def test_live_capture_stays_active_and_reconnects_until_button_stopped(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            db_path = Path(temporary) / "scanner.db"
+            fake_tshark = Path(temporary) / "tshark.exe"
+            fake_tshark.write_bytes(b"")
+            store = PlayerStore(db_path)
+            store.initialize()
+            window = self.make_window(store)
+            window.live_tshark_edit.setText(str(fake_tshark))
+            window.live_interface_edit.setText(r"\Device\NPF_{01234567-89ab-cdef-0123-456789abcdef}")
+
+            spawned: list[list[str]] = []
+            with patch.object(window, "_spawn_live_monitor", side_effect=spawned.append):
+                window._toggle_live_monitor()
+                self.assertEqual(len(spawned), 1)
+                self.assertTrue(window._live_capture_active)
+                self.assertEqual(window.live_monitor_button.text(), "Остановить захват")
+
+                # Simulate monitor process exiting due to game reconnect / stream error.
+                window._on_live_monitor_finished(2, None)
+                self.assertTrue(window._live_capture_active)
+                self.assertEqual(window.live_monitor_button.text(), "Остановить захват")
+                self.assertTrue(window.live_reconnect_timer.isActive())
+                self.assertIn("переподключение", window.live_monitor_status.text().lower())
+
+                # Trigger reconnect timer callback: monitor restarts automatically.
+                window.live_reconnect_timer.stop()
+                with patch.object(window, "detect_live_environment", return_value=True):
+                    window._restart_live_monitor_if_active()
+                self.assertEqual(len(spawned), 2)
+                self.assertTrue(window._live_capture_active)
+
+                # Simulate unexpected EOF exit (code 0) while active -> still reconnects.
+                window._on_live_monitor_finished(0, None)
+                self.assertTrue(window._live_capture_active)
+                self.assertTrue(window.live_reconnect_timer.isActive())
+
+                # Explicit button click stops capture and cancels reconnect timer.
+                window._toggle_live_monitor()
+                self.assertFalse(window._live_capture_active)
+                self.assertFalse(window.live_reconnect_timer.isActive())
+                self.assertEqual(window.live_monitor_button.text(), "Начать захват карты")
+                self.assertEqual(window.live_monitor_status.text(), "Захват трафика остановлен.")
+
+                # After stopping, timer callback does nothing.
+                window._restart_live_monitor_if_active()
+                self.assertEqual(len(spawned), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

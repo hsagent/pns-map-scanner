@@ -237,7 +237,10 @@ def main(argv: list[str] | None = None, *, _dedicated_host: bool = False) -> int
             store.initialize()
             map_session = MapSession(limits=monitor_limits)
         stream = DiscoveryStream(
-            connection, reference=reference, limits=monitor_limits,
+            connection,
+            max_pending_bytes=max(256 * 1024, monitor_limits.max_body_bytes * 2),
+            reference=reference,
+            limits=monitor_limits,
             map_session=map_session,
         )
         reference = None

@@ -88,6 +88,7 @@ class ScannerWindow(QMainWindow):
     PAGE_SIZE = 500
     POLL_MS = 3000
     SHIELD_REFRESH_MS = 1000
+    LIVE_RECONNECT_MS = 2000
 
     def __init__(self, store: PlayerStore, source: Path | None = None) -> None:
         super().__init__()
@@ -99,6 +100,7 @@ class ScannerWindow(QMainWindow):
         self._refreshing = False
         self._live_process: QProcess | None = None
         self._live_stdout_buffer = b""
+        self._live_capture_active = False
         self.setWindowTitle("PNS — Сканер карты")
         self.resize(1170, 740)
         self.setMinimumSize(850, 560)
@@ -109,6 +111,10 @@ class ScannerWindow(QMainWindow):
         self.shield_timer = QTimer(self)
         self.shield_timer.setInterval(self.SHIELD_REFRESH_MS)
         self.shield_timer.timeout.connect(self.refresh_expired_shields)
+        self.live_reconnect_timer = QTimer(self)
+        self.live_reconnect_timer.setSingleShot(True)
+        self.live_reconnect_timer.setInterval(self.LIVE_RECONNECT_MS)
+        self.live_reconnect_timer.timeout.connect(self._restart_live_monitor_if_active)
 
         central = QWidget()
         layout = QHBoxLayout(central)
@@ -784,7 +790,9 @@ class ScannerWindow(QMainWindow):
             pass
 
     def _toggle_live_monitor(self) -> None:
-        if self._live_process is not None and self._live_process.state() != QProcess.ProcessState.NotRunning:
+        if self._live_capture_active or (
+            self._live_process is not None and self._live_process.state() != QProcess.ProcessState.NotRunning
+        ):
             self.stop_live_monitor()
             return
         if not self.live_tshark_edit.text().strip() or not self.live_interface_edit.text().strip():
@@ -795,6 +803,13 @@ class ScannerWindow(QMainWindow):
             self.live_monitor_status.setText(str(exc))
             return
         self._persist_live_monitor_settings()
+        self._live_capture_active = True
+        self.live_reconnect_timer.stop()
+        self.live_monitor_button.setText("Остановить захват")
+        self.live_monitor_status.setText("Запуск пассивного монитора…")
+        self._spawn_live_monitor(args)
+
+    def _spawn_live_monitor(self, args: list[str]) -> None:
         process = QProcess(self)
         if getattr(sys, "frozen", False):
             process.setWorkingDirectory(str(Path(sys.executable).resolve().parent))
@@ -808,11 +823,35 @@ class ScannerWindow(QMainWindow):
         process.errorOccurred.connect(self._on_live_monitor_error)
         self._live_stdout_buffer = b""
         self._live_process = process
-        self.live_monitor_button.setText("Остановить захват")
-        self.live_monitor_status.setText("Запуск пассивного монитора…")
         process.start()
 
+    def _schedule_live_reconnect(self, message: str) -> None:
+        if not self._live_capture_active:
+            return
+        self.live_monitor_button.setText("Остановить захват")
+        self.live_monitor_status.setText(message)
+        if not self.live_reconnect_timer.isActive():
+            self.live_reconnect_timer.start()
+
+    def _restart_live_monitor_if_active(self) -> None:
+        if not self._live_capture_active:
+            return
+        if self._live_process is not None and self._live_process.state() != QProcess.ProcessState.NotRunning:
+            return
+        self.detect_live_environment()
+        try:
+            args = self.build_live_monitor_arguments()
+        except ValueError:
+            self._schedule_live_reconnect(
+                "Ожидание параметров подключения игры… (нажмите «Остановить захват» для отмены)"
+            )
+            return
+        self.live_monitor_status.setText("Переподключение пассивного монитора…")
+        self._spawn_live_monitor(args)
+
     def stop_live_monitor(self) -> None:
+        self._live_capture_active = False
+        self.live_reconnect_timer.stop()
         process = self._live_process
         self._live_process = None
         self._live_stdout_buffer = b""
@@ -852,6 +891,14 @@ class ScannerWindow(QMainWindow):
         self._live_stdout_buffer = b""
         if process is not None:
             process.deleteLater()
+        if self._live_capture_active:
+            self.import_log.appendPlainText(
+                datetime.now().strftime("%H:%M:%S") + "  Поток захвата прерван — автоматическое переподключение."
+            )
+            self._schedule_live_reconnect(
+                "Соединение или поток прерваны — переподключение… (захват активен до нажатия «Остановить захват»)."
+            )
+            return
         self.live_monitor_button.setText("Начать захват карты")
         if exit_code != 0:
             self.live_monitor_status.setText(
@@ -859,6 +906,11 @@ class ScannerWindow(QMainWindow):
             )
 
     def _on_live_monitor_error(self, _error) -> None:
+        if self._live_capture_active:
+            self._schedule_live_reconnect(
+                "Ошибка процесса монитора — повторный запуск… (захват активен до нажатия «Остановить захват»)."
+            )
+            return
         self.live_monitor_status.setText("Не удалось запустить процесс пассивного монитора.")
 
     def handle_live_monitor_line(self, line: str) -> None:
@@ -912,12 +964,20 @@ class ScannerWindow(QMainWindow):
                 self._load_page()
             return
         if status == "failed":
-            self.live_monitor_status.setText(
-                "Захват остановлен из-за ошибки потока или подключения."
-            )
-            self.import_log.appendPlainText(
-                datetime.now().strftime("%H:%M:%S") + "  Живой захват остановлен с ошибкой."
-            )
+            if self._live_capture_active:
+                self.live_monitor_status.setText(
+                    "Сбой потока захвата — выполняется переподключение…"
+                )
+                self.import_log.appendPlainText(
+                    datetime.now().strftime("%H:%M:%S") + "  Сбой потока захвата — запланировано переподключение."
+                )
+            else:
+                self.live_monitor_status.setText(
+                    "Захват остановлен из-за ошибки потока или подключения."
+                )
+                self.import_log.appendPlainText(
+                    datetime.now().strftime("%H:%M:%S") + "  Живой захват остановлен с ошибкой."
+                )
             return
         if status == "summary":
             ingest = payload.get("map_ingest")

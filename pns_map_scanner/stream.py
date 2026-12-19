@@ -115,6 +115,8 @@ class DiscoveryStream:
         self.max_prefix_bytes = max_prefix_bytes
         self.catalog = ShapeCatalog(limits=limits)
         self._decoder = CandidateEnvelopeDecoder(
+            max_body_bytes=max(64 * 1024, limits.max_body_bytes),
+            max_chunk_bytes=max(256 * 1024, max_pending_bytes),
             max_decompressed_bytes=max(512 * 1024, limits.max_body_bytes),
         )
         self._history = b""

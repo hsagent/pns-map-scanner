@@ -641,3 +641,28 @@ class MonitorTests(unittest.TestCase):
             self.assertEqual(by_id["3003"].server_id, 321)
             self.assertEqual(by_id["3003"].player_name, "SecretBeta")
             self.assertTrue(by_id["3003"].observed_had_fire)
+
+    def test_monitor_accepts_uncompressed_frame_larger_than_64kib(self):
+        # Verify stream/decoder limits accept >64 KiB raw bodies without disconnecting.
+        big_entries = [
+            {
+                "x": 100 + idx, "y": 200, "elemType": 1, "elemId": 5000 + idx,
+                "content": {"note": "X" * 350},
+            }
+            for idx in range(200)
+        ]
+        body = json.dumps({"result": 0, "content": big_entries}).encode("utf-8")
+        self.assertGreater(len(body), 64 * 1024)
+        raw = envelope(body, module_id=19, command_id=5, compressed=False)
+        chunks = [raw[i:i + 1400] for i in range(0, len(raw), 1400)]
+        seq = 100
+        lines = []
+        for chunk in chunks:
+            lines.append(capture_line(chunk, sequence=seq))
+            seq += len(chunk)
+        result, output, _, _ = self.invoke(b"".join(lines))
+        self.assertEqual(result, 0)
+        summary = json.loads(output.splitlines()[-1])
+        self.assertEqual(summary["status"], "summary")
+        self.assertEqual(summary["accepted"], 1)
+        self.assertEqual(summary["stop_reason"], "eof")
