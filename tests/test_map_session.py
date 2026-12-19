@@ -123,7 +123,9 @@ class MapSessionTests(unittest.TestCase):
         self.assertEqual(len(move.players), 1)
         self.assertEqual(move.players[0].player_id, "202")
         self.assertEqual(move.players[0].server_id, 501)
-        self.assertIsNone(move.players[0].union_id)
+        self.assertEqual(move.players[0].union_id, "0")
+        self.assertIsNone(move.players[0].union_tag)
+        self.assertIsNone(move.players[0].union_name)
         self.assertEqual(move.players[0].shield_end_ms, 0)
         self.assertFalse(move.players[0].observed_has_shield)
 

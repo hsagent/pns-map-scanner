@@ -103,25 +103,29 @@ def _extract_castle(
 
     city_level = _strict_int(content.get("cityLevel"), minimum=0, maximum=_MAX_INT32)
     raw_union_id = _strict_int(content.get("unionId"), minimum=0, maximum=_MAX_INT64)
-    has_union = raw_union_id is None or raw_union_id > 0
-    union_id = str(raw_union_id) if raw_union_id is not None and raw_union_id > 0 else None
-    raw_union_name = content.get("unionName")
-    union_name = (
-        raw_union_name
-        if has_union and isinstance(raw_union_name, str) and raw_union_name
-        else None
-    )
-    raw_code_name = content.get("codeName")
-    raw_union_tag = (
-        raw_code_name
-        if isinstance(raw_code_name, str) and raw_code_name
-        else content.get("unionTag")
-    )
-    union_tag = (
-        raw_union_tag
-        if has_union and isinstance(raw_union_tag, str) and raw_union_tag
-        else None
-    )
+    if raw_union_id == 0:
+        union_id = "0"
+        union_name = None
+        union_tag = None
+    else:
+        union_id = str(raw_union_id) if raw_union_id is not None else None
+        raw_union_name = content.get("unionName")
+        union_name = (
+            raw_union_name
+            if isinstance(raw_union_name, str) and raw_union_name
+            else None
+        )
+        raw_code_name = content.get("codeName")
+        raw_union_tag = (
+            raw_code_name
+            if isinstance(raw_code_name, str) and raw_code_name
+            else content.get("unionTag")
+        )
+        union_tag = (
+            raw_union_tag
+            if isinstance(raw_union_tag, str) and raw_union_tag
+            else None
+        )
     shield_end_ms = parse_wire_shield_end_ms(content.get("shieldEnd"))
     has_shield = content.get("hasShield")
     observed_has_shield = has_shield if type(has_shield) is bool else None

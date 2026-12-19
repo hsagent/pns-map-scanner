@@ -252,14 +252,28 @@ class PlayerStore:
 
     @staticmethod
     def _upsert(db: sqlite3.Connection, player: Player) -> str:
+        no_alliance = player.union_id == "0"
         existing = PlayerStore._find_existing(db, player)
         if existing is not None:
             if player.last_seen_utc < existing.last_seen_utc:
                 return "unchanged"
-            merged = replace(
-                existing, **{field: getattr(player, field) for field in _COLUMNS
-                             if getattr(player, field) is not None}
-            )
+            updates = {
+                field: getattr(player, field)
+                for field in _COLUMNS
+                if getattr(player, field) is not None
+            }
+            if no_alliance:
+                updates["union_id"] = None
+                updates["union_name"] = None
+                updates["union_tag"] = None
+            elif (
+                player.union_id is not None
+                and existing.union_id is not None
+                and player.union_id != existing.union_id
+            ):
+                updates["union_name"] = player.union_name
+                updates["union_tag"] = player.union_tag
+            merged = replace(existing, **updates)
             if merged == existing:
                 return "unchanged"
             values = [getattr(merged, field) for field in _COLUMNS]
@@ -273,8 +287,12 @@ class PlayerStore:
             key = existing.player_key
             result = "updated"
         else:
-            values = [getattr(player, field) for field in _COLUMNS]
-            values.extend(_search_values(player))
+            stored_player = (
+                replace(player, union_id=None, union_name=None, union_tag=None)
+                if no_alliance else player
+            )
+            values = [getattr(stored_player, field) for field in _COLUMNS]
+            values.extend(_search_values(stored_player))
             cursor = db.execute(
                 "INSERT INTO scanner_players (" +
                 ",".join((*_COLUMNS, "name_fold", "alliance_fold")) +

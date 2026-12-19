@@ -290,6 +290,58 @@ class PlayerStoreTests(unittest.TestCase):
         self.assertEqual(loaded[0].union_tag, "IMP")
         self.assertEqual(loaded[0].source, "live:worldmap")
 
+    def test_rescan_clears_alliance_on_leave_and_replaces_stale_fields_on_switch(self) -> None:
+        # Insert player in alliance OLD.
+        self.store.upsert_players([
+            _player("Nomad", player_id="700", union_id="50", union_name="Old Union", union_tag="OLD",
+                    city_level=30, x=100, y=200, shield_end_ms=_NOW_MS + 60_000,
+                    observed_has_shield=True, observed_had_fire=False,
+                    last_seen_utc="2026-12-12T12:00:00+00:00"),
+        ])
+        self.assertEqual(self.store.count_players(PlayerFilter(alliance="OLD")), 1)
+
+        # Switch to a new alliance where union_name is omitted in live wire packet.
+        res_switch = self.store.upsert_players([
+            _player("Nomad", player_id="700", union_id="99", union_name=None, union_tag="NEW",
+                    city_level=31, x=150, y=250,
+                    last_seen_utc="2026-12-12T12:10:00+00:00"),
+        ])
+        self.assertEqual(res_switch.updated, 1)
+        stored = self.store.list_players()[0]
+        self.assertEqual((stored.union_id, stored.union_tag, stored.union_name), ("99", "NEW", None))
+        self.assertEqual((stored.city_level, stored.x, stored.y), (31, 150, 250))
+        self.assertEqual(self.store.count_players(PlayerFilter(alliance="OLD")), 0)
+        self.assertEqual(self.store.count_players(PlayerFilter(alliance="NEW")), 1)
+
+        # Leave alliance completely (unionId == 0 -> union_id="0"): clears all alliance fields.
+        res_leave = self.store.upsert_players([
+            _player("Nomad", player_id="700", union_id="0", union_name=None, union_tag=None,
+                    shield_end_ms=0, observed_has_shield=False, observed_had_fire=True,
+                    last_seen_utc="2026-12-12T12:20:00+00:00"),
+        ])
+        self.assertEqual(res_leave.updated, 1)
+        stored = self.store.list_players()[0]
+        self.assertEqual((stored.union_id, stored.union_tag, stored.union_name), (None, None, None))
+        self.assertEqual(stored.shield_end_ms, 0)
+        self.assertIs(stored.observed_has_shield, False)
+        self.assertIs(stored.observed_had_fire, True)
+        self.assertEqual(self.store.count_players(PlayerFilter(alliance="NEW")), 0)
+
+        # Re-observing same no-alliance state with same timestamp is unchanged.
+        res_same = self.store.upsert_players([
+            _player("Nomad", player_id="700", union_id="0", union_name=None, union_tag=None,
+                    shield_end_ms=0, observed_has_shield=False, observed_had_fire=True,
+                    last_seen_utc="2026-12-12T12:20:00+00:00"),
+        ])
+        self.assertEqual(res_same.unchanged, 1)
+
+        # Fresh insert with union_id="0" stores NULL alliance fields cleanly.
+        self.store.upsert_players([
+            _player("Solo", player_id="701", union_id="0", last_seen_utc="2026-12-12T12:30:00+00:00"),
+        ])
+        solo = next(p for p in self.store.list_players() if p.player_id == "701")
+        self.assertEqual((solo.union_id, solo.union_tag, solo.union_name), (None, None, None))
+
 
 if __name__ == "__main__":
     unittest.main()
